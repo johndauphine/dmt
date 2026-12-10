@@ -105,7 +105,11 @@ func rejectUnknownConfigKeys(node *yaml.Node, typ reflect.Type, path string, act
 			fields = yamlFieldTypes(typ)
 		}
 		for i := 0; i < len(node.Content); i += 2 {
-			key, value := node.Content[i], node.Content[i+1]
+			originalKey, value := node.Content[i], node.Content[i+1]
+			key := originalKey
+			for key.Kind == yaml.AliasNode {
+				key = key.Alias
+			}
 			if key.Tag == "!!merge" {
 				if err := rejectUnknownConfigKeys(value, typ, path, active); err != nil {
 					return err
@@ -121,7 +125,7 @@ func rejectUnknownConfigKeys(node *yaml.Node, typ reflect.Type, path string, act
 				field = typ.Elem()
 			}
 			if field == nil {
-				return fmt.Errorf("line %d: unknown configuration key %s", key.Line, fieldPath)
+				return fmt.Errorf("line %d: unknown configuration key %s", originalKey.Line, fieldPath)
 			}
 			if err := rejectUnknownConfigKeys(value, field, fieldPath, active); err != nil {
 				return err

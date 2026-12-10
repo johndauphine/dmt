@@ -67,9 +67,10 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 	pks, err := samplePKValues(ctx, src, table, n)
 	if err != nil {
 		return PassResult{
-			Pass:   "sample_row",
-			Status: "fail",
-			Detail: fmt.Sprintf("source PK sampling failed: %v", err),
+			Pass:           "sample_row",
+			Status:         "fail",
+			ExecutionError: true,
+			Detail:         fmt.Sprintf("source PK sampling failed: %v", err),
 		}
 	}
 	if len(pks) == 0 {
@@ -83,11 +84,12 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 	cols := allColumnNames(table)
 	pkCols := pkColumnNames(table)
 
-	var missing, mismatched int
+	var missing, mismatched, queryErrors, disappeared int
 	var findings []Finding
 	for _, pk := range pks {
 		srcDigest, srcFound, err := fetchRowDigest(ctx, src, table, cols, pkCols, pk)
 		if err != nil {
+			queryErrors++
 			findings = append(findings, Finding{
 				Pass:     "sample_row",
 				Table:    table.Name,
@@ -98,6 +100,7 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		}
 		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, pk)
 		if err != nil {
+			queryErrors++
 			findings = append(findings, Finding{
 				Pass:     "sample_row",
 				Table:    table.Name,
@@ -111,7 +114,7 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		// true (unless concurrent activity is deleting under us).
 		// tgtFound=false → missing row.
 		if !srcFound {
-			// Treat as warning — racy, not a migration bug per se.
+			disappeared++
 			continue
 		}
 		if !tgtFound {
@@ -136,6 +139,9 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		}
 	}
 
+	if len(findings) == 0 && disappeared > 0 {
+		return PassResult{Pass: "sample_row", Status: "warn", Detail: fmt.Sprintf("%d sampled source rows disappeared before comparison", disappeared)}
+	}
 	if len(findings) == 0 {
 		return PassResult{
 			Pass:   "sample_row",
@@ -144,10 +150,11 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		}
 	}
 	return PassResult{
-		Pass:   "sample_row",
-		Status: "fail",
-		Detail: fmt.Sprintf("%d sampled rows; %d missing, %d value-mismatch",
-			len(pks), missing, mismatched),
+		Pass:           "sample_row",
+		Status:         "fail",
+		ExecutionError: queryErrors > 0,
+		Detail: fmt.Sprintf("%d sampled rows; %d missing, %d value-mismatch, %d query errors, %d source rows disappeared",
+			len(pks), missing, mismatched, queryErrors, disappeared),
 		Findings: findings,
 	}
 }

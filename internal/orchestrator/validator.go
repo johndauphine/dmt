@@ -14,6 +14,7 @@ import (
 	"github.com/johndauphine/dmt/v5/internal/orchestrator/validation"
 	"github.com/johndauphine/dmt/v5/internal/source"
 	"github.com/johndauphine/dmt/v5/internal/target"
+	"github.com/johndauphine/dmt/v5/internal/transfer"
 )
 
 // validationPolicy carries the resolved fail-or-warn flags for the
@@ -216,6 +217,15 @@ func (o *Orchestrator) Validate(ctx context.Context) error {
 // ValidateDetailed checks row counts and configured deep-validation passes,
 // returning the structured deterministic facts even when validation fails.
 func (o *Orchestrator) ValidateDetailed(ctx context.Context) (*ValidationRunResult, error) {
+	return o.validateDetailed(ctx, nil)
+}
+
+func (o *Orchestrator) validateMigration(ctx context.Context, epoch *transfer.StrictSnapshotEpoch) error {
+	_, err := o.validateDetailed(ctx, epoch)
+	return err
+}
+
+func (o *Orchestrator) validateDetailed(ctx context.Context, epoch *transfer.StrictSnapshotEpoch) (*ValidationRunResult, error) {
 	result := &ValidationRunResult{
 		Mode:      string(o.validationMode()),
 		StartedAt: time.Now(),
@@ -297,7 +307,7 @@ func (o *Orchestrator) ValidateDetailed(ctx context.Context) (*ValidationRunResu
 	// After row-count validation, run the deeper validation passes
 	// configured by Migration.Validation.Mode (#226). Empty mode
 	// or "count_only" → no additional passes; pre-#226 behavior.
-	deep, err := o.runDeepValidationResult(ctx)
+	deep, err := o.runDeepValidationResult(ctx, epoch, policy.AllowTargetSuperset)
 	result.Deep = deep
 	if err != nil {
 		result.Failed = true
@@ -308,19 +318,7 @@ func (o *Orchestrator) ValidateDetailed(ctx context.Context) (*ValidationRunResu
 	return result, nil
 }
 
-// runDeepValidation runs the configured #226 passes (null_parity,
-// sample) on top of the legacy row-count check. Skipped when
-// validation.mode is empty or "count_only". The "full" mode is
-// reserved for a separate in-DB row-hashing follow-up (this PR's
-// Pass A would have pulled every row across the wire twice — see
-// the PR discussion); we reject it here with a clear pointer
-// rather than silently degrading to a weaker check.
-func (o *Orchestrator) runDeepValidation(ctx context.Context) error {
-	_, err := o.runDeepValidationResult(ctx)
-	return err
-}
-
-func (o *Orchestrator) runDeepValidationResult(ctx context.Context) (validation.Result, error) {
+func (o *Orchestrator) runDeepValidationResult(ctx context.Context, epoch *transfer.StrictSnapshotEpoch, allowTargetSuperset bool) (validation.Result, error) {
 	mode := o.validationMode()
 	if mode == "" || mode == validation.ModeCountOnly {
 		return validation.Result{}, nil
@@ -333,19 +331,22 @@ func (o *Orchestrator) runDeepValidationResult(ctx context.Context) (validation.
 	}
 
 	sampleRows := o.config.Migration.Validation.SampleRows
-	if sampleRows == 0 && o.config.Migration.Validation.Mode == "" && o.config.Migration.SampleValidation {
+	legacy := o.config.Migration.Validation.Mode == "" && o.config.Migration.SampleValidation
+	if sampleRows == 0 && legacy {
 		sampleRows = o.config.Migration.SampleSize
 		if sampleRows <= 0 {
 			sampleRows = 100
 		}
 	}
 	cfg := validation.Config{
-		Mode:              mode,
-		SampleRows:        sampleRows,
-		SampleRowsPercent: o.config.Migration.Validation.SampleRowsPercent,
-		HashColumns:       o.config.Migration.Validation.HashColumns,
-		FailOnMismatch:    o.config.Migration.Validation.FailOnMismatch,
-		MaxParallel:       o.config.Migration.Validation.MaxParallel,
+		SampleOnly:          legacy,
+		AllowTargetSuperset: allowTargetSuperset,
+		Mode:                mode,
+		SampleRows:          sampleRows,
+		SampleRowsPercent:   o.config.Migration.Validation.SampleRowsPercent,
+		HashColumns:         o.config.Migration.Validation.HashColumns,
+		FailOnMismatch:      o.config.Migration.Validation.FailOnMismatch,
+		MaxParallel:         o.config.Migration.Validation.MaxParallel,
 	}
 	if s := o.config.Migration.Validation.Timeout; s != "" {
 		d, err := time.ParseDuration(s)
@@ -362,6 +363,15 @@ func (o *Orchestrator) runDeepValidationResult(ctx context.Context) (validation.
 		// Source identifiers are used verbatim — dmt doesn't
 		// rewrite them when extracting the schema.
 		IdentifierFor: nil,
+	}
+	if epoch != nil {
+		src.DB = epoch.ValidationQueryer()
+		// PostgreSQL uses one pinned transaction for these queries.
+		if epoch.DBType() == "postgres" {
+			cfg.MaxParallel = 1
+		}
+	} else if o.config.Migration.StrictConsistency && o.validationRunID != "" {
+		cfg.SourceUnavailable = "the original per-table source snapshot is closed"
 	}
 	tgt := validation.Endpoint{
 		DB:     o.targetPool.DB(),
@@ -389,6 +399,13 @@ func (o *Orchestrator) runDeepValidationResult(ctx context.Context) (validation.
 		logging.Info("%s", strings.TrimRight(rendered, "\n"))
 	}
 
+	for _, table := range result.Tables {
+		for _, pass := range table.Passes {
+			if pass.ExecutionError {
+				return result, fmt.Errorf("deep validation (%s) could not complete %s for %s", mode, pass.Pass, table.TableName)
+			}
+		}
+	}
 	if result.HasFailure() && cfg.FailOnMismatchOrDefault() {
 		return result, fmt.Errorf("deep validation (%s) failed", mode)
 	}

@@ -120,6 +120,11 @@ func (e *StrictSnapshotEpoch) Age() time.Duration {
 	return time.Since(e.startedAt)
 }
 
+// ValidationQueryer reads the same source view used by the transfer.
+func (e *StrictSnapshotEpoch) ValidationQueryer() sourceQueryer {
+	return e.queryer()
+}
+
 func (e *StrictSnapshotEpoch) queryer() sourceQueryer {
 	if e == nil {
 		return nil

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -75,7 +76,7 @@ func (c *Config) validate() error {
 			return fmt.Errorf("migration.validation.timeout must be a positive Go duration; got %q", v.Timeout)
 		}
 	}
-	if v.SampleRows < 0 || v.SampleRowsPercent < 0 || v.SampleRowsPercent > 100 || v.MaxParallel < 0 {
+	if v.SampleRows < 0 || math.IsNaN(v.SampleRowsPercent) || math.IsInf(v.SampleRowsPercent, 0) || v.SampleRowsPercent < 0 || v.SampleRowsPercent > 100 || v.MaxParallel < 0 {
 		return fmt.Errorf("migration.validation requires nonnegative sample_rows and max_parallel, and sample_rows_percent between 0 and 100")
 	}
 	if c.Migration.TargetMode != "drop_recreate" && c.Migration.TargetMode != "upsert" {

@@ -9,6 +9,9 @@ func TestLoadBytesValidatesMigrationSettings(t *testing.T) {
 	t.Setenv("DMT_SECRETS_FILE", t.TempDir()+"/missing.yaml")
 	const endpoints = "source: {type: sqlite, database: src.db}\ntarget: {type: sqlite, database: dst.db}\nprofile: {name: stored}\n"
 	for _, tc := range []struct{ yaml, want string }{
+		{"migration: {validation: {sample_rows_percent: .nan}}", "sample_rows_percent"},
+		{"migration: {validation: {sample_rows_percent: .inf}}", "sample_rows_percent"},
+		{"migration: {schema_contract: {? &the_key colums : report, ? *the_key : report}}", "migration.schema_contract.colums"},
 		{"migration: {target_mod: upsert}", "migration.target_mod"},
 		{"migration: {schema_contract: {colums: report}}", "migration.schema_contract.colums"},
 		{"migration: {validation: {mode: smaple}}", "migration.validation.mode"},
@@ -25,5 +28,12 @@ func TestLoadBytesValidatesMigrationSettings(t *testing.T) {
 				t.Fatalf("expected error mentioning %q, got %v", tc.want, err)
 			}
 		})
+	}
+}
+
+func TestLoadBytesAcceptsAliasedMappingKey(t *testing.T) {
+	cfg, err := LoadBytes([]byte("source:\n  type: sqlite\n  &dbkey database: src.db\ntarget:\n  type: sqlite\n  *dbkey : dst.db\n"))
+	if err != nil || cfg.Target.Database != "dst.db" {
+		t.Fatalf("aliased key was not decoded: cfg=%v err=%v", cfg, err)
 	}
 }

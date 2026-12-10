@@ -382,7 +382,7 @@ func (o *Orchestrator) Run(ctx context.Context) (runErr error) {
 	logging.Debug("Validating...")
 	o.state.UpdatePhase(runID, "validating")
 	o.tables = successTables // Update for validation
-	if err := o.Validate(ctx); err != nil {
+	if err := o.validateMigration(ctx, strictEpoch); err != nil {
 		o.state.CompleteRun(runID, "failed", err.Error())
 		o.notifyFailure(runID, err, time.Since(startTime))
 		return err

@@ -35,10 +35,10 @@ func NewRunner(cfg Config, src, tgt Endpoint) *Runner {
 	r := &Runner{Cfg: cfg, Src: src, Tgt: tgt}
 	switch cfg.Mode {
 	case ModeSample:
-		r.Passes = []Pass{
-			NullParity{},
-			SampleRow{N: cfg.SampleRows, PercentCap: cfg.SampleRowsPercent},
+		if !cfg.SampleOnly {
+			r.Passes = append(r.Passes, NullParity{})
 		}
+		r.Passes = append(r.Passes, SampleRow{N: cfg.SampleRows, PercentCap: cfg.SampleRowsPercent})
 	case ModeNullParity:
 		r.Passes = []Pass{NullParity{}}
 	case ModeCountOnly, "":
@@ -108,6 +108,14 @@ func (r *Runner) runOneTable(ctx context.Context, t source.Table) TableResult {
 
 	res := TableResult{TableName: t.Name}
 	for _, p := range r.Passes {
+		reason := r.Cfg.SourceUnavailable
+		if reason == "" && r.Cfg.AllowTargetSuperset && p.Name() == (NullParity{}).Name() {
+			reason = "whole-table NULL counts are incomparable when target-only rows are allowed"
+		}
+		if reason != "" {
+			res.Passes = append(res.Passes, PassResult{Pass: p.Name(), Status: "skipped", Detail: reason})
+			continue
+		}
 		start := time.Now()
 		passRes := p.Run(tableCtx, r.Src, r.Tgt, t)
 		passRes.Pass = p.Name() // ensure name is populated even if pass forgot

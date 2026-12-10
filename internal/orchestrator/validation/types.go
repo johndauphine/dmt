@@ -62,6 +62,13 @@ const (
 // Zero value means default (count_only, fail on mismatch, no
 // per-table timeout).
 type Config struct {
+	// SampleOnly preserves legacy sampling without adding NULL parity.
+	SampleOnly bool
+	// AllowTargetSuperset makes whole-table NULL totals incomparable.
+	AllowTargetSuperset bool
+	// SourceUnavailable explains why an original source snapshot cannot be queried.
+	SourceUnavailable string
+
 	// Mode picks which passes run.
 	Mode Mode
 	// SampleRows is the row count for the sample pass. Zero
@@ -140,10 +147,11 @@ type TableResult struct {
 
 // PassResult records what one pass observed for one table.
 type PassResult struct {
-	Pass     string
-	Status   string // "ok", "warn", "fail", "skipped"
-	Detail   string
-	Findings []Finding
+	Pass           string
+	Status         string // "ok", "warn", "fail", "skipped"
+	ExecutionError bool
+	Detail         string
+	Findings       []Finding
 }
 
 // HasFailure reports whether any pass in this table failed
@@ -172,6 +180,14 @@ func (r Result) HasFailure() bool {
 	return false
 }
 
+// Queryer is the query surface validation needs. *sql.DB satisfies it,
+// and so does a strict-snapshot transaction, so sampling can read the
+// same source view the transfer used.
+type Queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 // Endpoint groups a DB connection with the schema we're validating.
 // Both source and target are passed in by the orchestrator.
 //
@@ -183,7 +199,7 @@ func (r Result) HasFailure() bool {
 // exist" errors against tables that DO exist under a sanitized
 // name. nil means identity transform.
 type Endpoint struct {
-	DB            *sql.DB
+	DB            Queryer
 	Driver        string // "postgres", "mssql", "mysql" — needed for SQL dialect choices
 	Schema        string
 	IdentifierFor func(string) string

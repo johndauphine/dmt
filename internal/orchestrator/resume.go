@@ -318,7 +318,7 @@ func (o *Orchestrator) Resume(ctx context.Context) (resumeErr error) {
 		// Validate
 		o.setPhase("validating")
 		logging.Debug("Validating...")
-		if err := o.Validate(ctx); err != nil {
+		if err := o.validateMigration(ctx, strictEpoch); err != nil {
 			o.state.CompleteRun(run.ID, "failed", err.Error())
 			o.notifyFailure(run.ID, err, time.Since(startTime))
 			return err
@@ -438,7 +438,7 @@ func (o *Orchestrator) Resume(ctx context.Context) (resumeErr error) {
 	// Validate successful tables
 	o.setPhase("validating")
 	logging.Debug("Validating...")
-	if err := o.Validate(ctx); err != nil {
+	if err := o.validateMigration(ctx, strictEpoch); err != nil {
 		o.state.CompleteRun(run.ID, "failed", err.Error())
 		o.notifyFailure(run.ID, err, time.Since(startTime))
 		return err
