@@ -321,8 +321,15 @@ func (o *Orchestrator) Run(ctx context.Context) (runErr error) {
 	logging.Debug("Transferring data...")
 	o.state.UpdatePhase(runID, "transferring")
 	transferStart := time.Now()
-	tableFailures, err := o.transferAll(ctx, runID, buildResult, tables, false, strictEpoch)
+	tableFailures, transferEpoch, err := o.transferAll(ctx, runID, buildResult, tables, false, strictEpoch)
 	transferDuration := time.Since(transferStart)
+	// A PostgreSQL migration snapshot is opened by the transfer runner, not
+	// above; keep it until validation has sampled the same source view.
+	defer func() { releaseSnapshotEpoch(transferEpoch) }()
+	validationEpoch := strictEpoch
+	if validationEpoch == nil {
+		validationEpoch = transferEpoch
+	}
 	if err != nil {
 		// A required checkpoint failure is an interrupted durability
 		// transition, not a terminal data failure. Leave the run incomplete so
@@ -382,7 +389,11 @@ func (o *Orchestrator) Run(ctx context.Context) (runErr error) {
 	logging.Debug("Validating...")
 	o.state.UpdatePhase(runID, "validating")
 	o.tables = successTables // Update for validation
-	if err := o.validateMigration(ctx, strictEpoch); err != nil {
+	err = o.validateMigration(ctx, validationEpoch)
+	// Validation was the last reader; stop holding PostgreSQL's vacuum horizon.
+	releaseSnapshotEpoch(transferEpoch)
+	transferEpoch = nil
+	if err != nil {
 		o.state.CompleteRun(runID, "failed", err.Error())
 		o.notifyFailure(runID, err, time.Since(startTime))
 		return err

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -169,7 +170,8 @@ Built with Go and Bubble Tea.`, version.Version, version.Description)
 		} else {
 			// Keep unresolved credential templates intact when editing.
 			cfg, err = config.LoadRaw(configFile)
-			if err != nil && !os.IsNotExist(err) {
+			// LoadRaw wraps the read error, so os.IsNotExist would miss it.
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return errOutput(fmt.Errorf("loading existing setup config %q: %w", configFile, err))
 			}
 		}

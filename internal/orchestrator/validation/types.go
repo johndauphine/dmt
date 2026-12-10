@@ -203,6 +203,14 @@ type Endpoint struct {
 	Driver        string // "postgres", "mssql", "mysql" — needed for SQL dialect choices
 	Schema        string
 	IdentifierFor func(string) string
+	// ValueConverters returns, for the named columns of table, the same
+	// per-column normalization the transfer applies to values read from
+	// this endpoint before writing them (nil entries pass through). It is
+	// set on the source endpoint so a sampled source row hashes to what the
+	// transfer wrote — e.g. a SQL Server uniqueidentifier's mixed-endian
+	// bytes become the UUID text a PostgreSQL target stores. nil disables
+	// normalization.
+	ValueConverters func(table source.Table, cols []string) []func(any) any
 }
 
 // resolve applies the endpoint's identifier transform if set.

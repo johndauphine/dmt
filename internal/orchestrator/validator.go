@@ -10,6 +10,7 @@ import (
 
 	"github.com/johndauphine/dmt/v5/internal/checkpoint"
 	"github.com/johndauphine/dmt/v5/internal/config"
+	"github.com/johndauphine/dmt/v5/internal/driver"
 	"github.com/johndauphine/dmt/v5/internal/logging"
 	"github.com/johndauphine/dmt/v5/internal/orchestrator/validation"
 	"github.com/johndauphine/dmt/v5/internal/source"
@@ -318,6 +319,28 @@ func (o *Orchestrator) validateDetailed(ctx context.Context, epoch *transfer.Str
 	return result, nil
 }
 
+// transferValueConverters resolves the source dialect's per-column value
+// normalization exactly as the transfer does (lowercased source DataType,
+// keyed by target engine), so sampled source rows compare against what the
+// transfer actually wrote. It returns nil when no dialect is registered.
+func transferValueConverters(sourceType, targetType string) func(source.Table, []string) []func(any) any {
+	dialect := driver.GetDialect(sourceType)
+	if dialect == nil {
+		return nil
+	}
+	return func(table source.Table, cols []string) []func(any) any {
+		typeOf := make(map[string]string, len(table.Columns))
+		for _, c := range table.Columns {
+			typeOf[c.Name] = strings.ToLower(c.DataType)
+		}
+		colTypes := make([]string, len(cols))
+		for i, c := range cols {
+			colTypes[i] = typeOf[c]
+		}
+		return dialect.ValueConverters(colTypes, targetType)
+	}
+}
+
 func (o *Orchestrator) runDeepValidationResult(ctx context.Context, epoch *transfer.StrictSnapshotEpoch, allowTargetSuperset bool) (validation.Result, error) {
 	mode := o.validationMode()
 	if mode == "" || mode == validation.ModeCountOnly {
@@ -362,7 +385,8 @@ func (o *Orchestrator) runDeepValidationResult(ctx context.Context, epoch *trans
 		Schema: o.config.Source.Schema,
 		// Source identifiers are used verbatim — dmt doesn't
 		// rewrite them when extracting the schema.
-		IdentifierFor: nil,
+		IdentifierFor:   nil,
+		ValueConverters: transferValueConverters(o.sourcePool.DBType(), o.targetPool.DBType()),
 	}
 	if epoch != nil {
 		src.DB = epoch.ValidationQueryer()
@@ -371,7 +395,10 @@ func (o *Orchestrator) runDeepValidationResult(ctx context.Context, epoch *trans
 			cfg.MaxParallel = 1
 		}
 	} else if o.config.Migration.StrictConsistency && o.validationRunID != "" {
-		cfg.SourceUnavailable = "the original per-table source snapshot is closed"
+		// Per-table snapshots close with their table, and a resume cannot
+		// reopen the snapshot earlier attempts read; comparing live rows
+		// against data copied from a past instant would report false drift.
+		cfg.SourceUnavailable = "the source snapshot the transfer read is closed (per-table scope or resumed run)"
 	}
 	tgt := validation.Endpoint{
 		DB:     o.targetPool.DB(),

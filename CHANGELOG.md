@@ -27,8 +27,12 @@ All notable changes to this project will be documented in this file.
 
 - Validation: sample validation now reads the source through the same
   strict-consistency snapshot the transfer used, on fresh runs and both resume
-  paths, and reports sampling as skipped rather than comparing live rows when
-  that snapshot is already closed. Failed validation queries now fail the run
+  paths; a fresh PostgreSQL migration-scoped run keeps its transfer snapshot
+  open until validation finishes. When that snapshot is gone (per-table scope
+  or a resumed run) sampling is reported as skipped rather than comparing live
+  rows. Sampled source values are normalized with the transfer's value
+  converters, so e.g. a SQL Server `uniqueidentifier` compares as the UUID
+  text the target stores. Failed validation queries now fail the run
   even with `validation.fail_on_mismatch: false`; vanished source rows are
   reported as a warning; NULL parity is skipped in upsert mode, where
   target-only rows make whole-table NULL counts incomparable; and legacy

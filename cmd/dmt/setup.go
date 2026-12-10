@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -43,7 +44,8 @@ func runSetup(c *cli.Context) error {
 		state.Config = *cfg
 		state.CurrentStep = setup.StepEditOrNew
 		state.EditMode = true
-	} else if !os.IsNotExist(err) {
+	} else if !errors.Is(err, os.ErrNotExist) {
+		// LoadRaw wraps the read error, so os.IsNotExist would miss it.
 		return fmt.Errorf("loading existing setup config %q: %w", state.ConfigPath, err)
 	}
 

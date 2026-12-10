@@ -98,7 +98,9 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 			})
 			continue
 		}
-		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, pk)
+		// The target stores the transfer's normalized key values, so look the
+		// row up by those rather than by the raw source representation.
+		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, src.normalize(table, pkCols, pk))
 		if err != nil {
 			queryErrors++
 			findings = append(findings, Finding{
@@ -284,6 +286,7 @@ func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
 		return nil, false, fmt.Errorf("scan: %w", err)
 	}
 
+	scanVals = ep.normalize(table, cols, scanVals)
 	h := sha256.New()
 	enc := CanonicalEncoder{}
 	for i := range cols {
@@ -292,6 +295,24 @@ func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
 		}
 	}
 	return h.Sum(nil), true, nil
+}
+
+// normalize applies the endpoint's transfer value converters to vals, which
+// hold the named columns of table in order. It returns vals unchanged when
+// the endpoint has no converters, and never mutates the caller's slice.
+func (ep Endpoint) normalize(table source.Table, cols []string, vals []any) []any {
+	if ep.ValueConverters == nil {
+		return vals
+	}
+	convs := ep.ValueConverters(table, cols)
+	out := make([]any, len(vals))
+	for i, v := range vals {
+		if i < len(convs) && convs[i] != nil {
+			v = convs[i](v)
+		}
+		out[i] = v
+	}
+	return out
 }
 
 func equalDigests(a, b []byte) bool {

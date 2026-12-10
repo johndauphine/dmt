@@ -382,7 +382,7 @@ func (o *Orchestrator) Resume(ctx context.Context) (resumeErr error) {
 	o.setPhase("transfer")
 	logging.Debug("Transferring data...")
 	transferStart := time.Now()
-	tableFailures, err := o.transferAll(ctx, run.ID, buildResult, tablesToTransfer, true, strictEpoch)
+	tableFailures, _, err := o.transferAll(ctx, run.ID, buildResult, tablesToTransfer, true, strictEpoch)
 	transferDuration := time.Since(transferStart)
 	if err != nil {
 		if checkpoint.IsRequiredWriteError(err) {
