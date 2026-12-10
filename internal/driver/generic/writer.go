@@ -250,7 +250,7 @@ func (w *Writer) CreateTableWithOptions(ctx context.Context, t *driver.Table, ta
 	req := driver.TableDDLRequest{
 		SourceDBType:  w.sourceType,
 		TargetDBType:  w.cat.Name,
-		SourceTable:   t,
+		SourceTable:   w.tableForTargetDDL(t),
 		TargetSchema:  targetSchema,
 		SourceContext: opts.SourceContext,
 		TargetContext: w.dbContext,
@@ -264,6 +264,42 @@ func (w *Writer) CreateTableWithOptions(ctx context.Context, t *driver.Table, ta
 		return fmt.Errorf("creating table %s: %w\nDDL: %s", t.FullName(), err, createDDL)
 	}
 	return nil
+}
+
+// targetHasIdentity reports whether the target engine has identity /
+// auto-increment columns. The catalog ties sequence_resetter to a sequence
+// strategy, so it is false exactly for engines with no identity concept
+// (ClickHouse).
+func (w *Writer) targetHasIdentity() bool {
+	return w.cat.Capabilities.SequenceResetter
+}
+
+// tableForTargetDDL returns t as CREATE TABLE should see it. On a target
+// with no identity columns, a source identity column becomes a plain column
+// holding the transferred values; handing SMT the flag would make it refuse
+// the whole table. t itself is shared with later pipeline steps, so it is
+// copied rather than modified.
+func (w *Writer) tableForTargetDDL(t *driver.Table) *driver.Table {
+	if t == nil || w.targetHasIdentity() {
+		return t
+	}
+	needsCopy := false
+	for _, c := range t.Columns {
+		if c.IsIdentity {
+			needsCopy = true
+			break
+		}
+	}
+	if !needsCopy {
+		return t
+	}
+	cp := *t
+	cp.Columns = make([]driver.Column, len(t.Columns))
+	copy(cp.Columns, t.Columns)
+	for i := range cp.Columns {
+		cp.Columns[i].IsIdentity = false
+	}
+	return &cp
 }
 
 // AddColumn keeps DMT's idempotent existence probe and migration-safe

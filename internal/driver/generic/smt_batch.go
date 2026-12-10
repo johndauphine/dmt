@@ -111,7 +111,7 @@ func (w *Writer) smtEvolutionColumn(column driver.Column) smtddl.Column {
 		Precision:         column.Precision,
 		Scale:             column.Scale,
 		IsNullable:        column.IsNullable,
-		IsIdentity:        column.IsIdentity,
+		IsIdentity:        column.IsIdentity && w.targetHasIdentity(),
 		DefaultExpression: column.DefaultValue,
 		HasDefault:        column.DefaultValue != "",
 		SRID:              column.SRID,
