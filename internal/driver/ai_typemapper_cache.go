@@ -3,11 +3,14 @@ package driver
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/johndauphine/dmt/v5/internal/logging"
@@ -214,7 +217,7 @@ type cacheFilePayload struct {
 }
 
 func (m *AITypeMapper) loadCache() error {
-	data, err := os.ReadFile(m.cacheFile)
+	data, err := readCacheFile(m.cacheFile)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -315,7 +318,7 @@ func atomicWriteCacheFile(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("closing temp cache file: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := replaceCacheFile(tmpName, path); err != nil {
 		return fmt.Errorf("renaming cache file into place: %w", err)
 	}
 	return nil
@@ -346,7 +349,7 @@ func (m *AITypeMapper) ClearCache() error {
 // the file so the CLI doesn't need a live AITypeMapper (which would
 // require a provider/API key just to invalidate stale cache).
 func ClearAICacheEntries(cacheFile string) (int, error) {
-	data, err := os.ReadFile(cacheFile)
+	data, err := readCacheFile(cacheFile)
 	if os.IsNotExist(err) {
 		return 0, nil
 	}
@@ -443,4 +446,46 @@ func (m *AITypeMapper) ExportCache(w io.Writer) error {
 	}
 	_, err = w.Write(data)
 	return err
+}
+
+// Windows readers opened through os.ReadFile can block replacement by
+// another mapper in the same process. Keep the read and rename exclusive.
+var cacheFileMu sync.RWMutex
+
+func replaceCacheFile(tmp, path string) error {
+	if runtime.GOOS == "windows" {
+		cacheFileMu.Lock()
+		defer cacheFileMu.Unlock()
+	}
+	return retryCacheFileSharing(func() error { return os.Rename(tmp, path) })
+}
+
+// Windows can temporarily deny reads or replacement while another handle
+// holds the cache. Retry sharing violations with a bounded backoff.
+func retryCacheFileSharing(operation func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := operation()
+		const accessDenied = syscall.Errno(5)
+		const sharingViolation = syscall.Errno(32)
+		const lockViolation = syscall.Errno(33)
+		if runtime.GOOS != "windows" || attempt == 7 ||
+			(!errors.Is(err, accessDenied) && !errors.Is(err, sharingViolation) && !errors.Is(err, lockViolation)) {
+			return err
+		}
+		time.Sleep(5 * time.Millisecond << attempt)
+	}
+}
+
+func readCacheFile(path string) ([]byte, error) {
+	if runtime.GOOS == "windows" {
+		cacheFileMu.RLock()
+		defer cacheFileMu.RUnlock()
+	}
+	var data []byte
+	err := retryCacheFileSharing(func() error {
+		var err error
+		data, err = os.ReadFile(path)
+		return err
+	})
+	return data, err
 }

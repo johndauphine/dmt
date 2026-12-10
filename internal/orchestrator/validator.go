@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,10 +10,12 @@ import (
 
 	"github.com/johndauphine/dmt/v5/internal/checkpoint"
 	"github.com/johndauphine/dmt/v5/internal/config"
+	"github.com/johndauphine/dmt/v5/internal/driver"
 	"github.com/johndauphine/dmt/v5/internal/logging"
 	"github.com/johndauphine/dmt/v5/internal/orchestrator/validation"
 	"github.com/johndauphine/dmt/v5/internal/source"
 	"github.com/johndauphine/dmt/v5/internal/target"
+	"github.com/johndauphine/dmt/v5/internal/transfer"
 )
 
 // validationPolicy carries the resolved fail-or-warn flags for the
@@ -217,8 +218,17 @@ func (o *Orchestrator) Validate(ctx context.Context) error {
 // ValidateDetailed checks row counts and configured deep-validation passes,
 // returning the structured deterministic facts even when validation fails.
 func (o *Orchestrator) ValidateDetailed(ctx context.Context) (*ValidationRunResult, error) {
+	return o.validateDetailed(ctx, nil)
+}
+
+func (o *Orchestrator) validateMigration(ctx context.Context, epoch *transfer.StrictSnapshotEpoch) error {
+	_, err := o.validateDetailed(ctx, epoch)
+	return err
+}
+
+func (o *Orchestrator) validateDetailed(ctx context.Context, epoch *transfer.StrictSnapshotEpoch) (*ValidationRunResult, error) {
 	result := &ValidationRunResult{
-		Mode:      validationModeForResult(o.config.Migration.Validation.Mode),
+		Mode:      string(o.validationMode()),
 		StartedAt: time.Now(),
 	}
 	defer func() {
@@ -298,7 +308,7 @@ func (o *Orchestrator) ValidateDetailed(ctx context.Context) (*ValidationRunResu
 	// After row-count validation, run the deeper validation passes
 	// configured by Migration.Validation.Mode (#226). Empty mode
 	// or "count_only" → no additional passes; pre-#226 behavior.
-	deep, err := o.runDeepValidationResult(ctx)
+	deep, err := o.runDeepValidationResult(ctx, epoch, policy.AllowTargetSuperset)
 	result.Deep = deep
 	if err != nil {
 		result.Failed = true
@@ -309,20 +319,30 @@ func (o *Orchestrator) ValidateDetailed(ctx context.Context) (*ValidationRunResu
 	return result, nil
 }
 
-// runDeepValidation runs the configured #226 passes (null_parity,
-// sample) on top of the legacy row-count check. Skipped when
-// validation.mode is empty or "count_only". The "full" mode is
-// reserved for a separate in-DB row-hashing follow-up (this PR's
-// Pass A would have pulled every row across the wire twice — see
-// the PR discussion); we reject it here with a clear pointer
-// rather than silently degrading to a weaker check.
-func (o *Orchestrator) runDeepValidation(ctx context.Context) error {
-	_, err := o.runDeepValidationResult(ctx)
-	return err
+// transferValueConverters resolves the source dialect's per-column value
+// normalization exactly as the transfer does (lowercased source DataType,
+// keyed by target engine), so sampled source rows compare against what the
+// transfer actually wrote. It returns nil when no dialect is registered.
+func transferValueConverters(sourceType, targetType string) func(source.Table, []string) []func(any) any {
+	dialect := driver.GetDialect(sourceType)
+	if dialect == nil {
+		return nil
+	}
+	return func(table source.Table, cols []string) []func(any) any {
+		typeOf := make(map[string]string, len(table.Columns))
+		for _, c := range table.Columns {
+			typeOf[c.Name] = strings.ToLower(c.DataType)
+		}
+		colTypes := make([]string, len(cols))
+		for i, c := range cols {
+			colTypes[i] = typeOf[c]
+		}
+		return dialect.ValueConverters(colTypes, targetType)
+	}
 }
 
-func (o *Orchestrator) runDeepValidationResult(ctx context.Context) (validation.Result, error) {
-	mode := validation.Mode(o.config.Migration.Validation.Mode)
+func (o *Orchestrator) runDeepValidationResult(ctx context.Context, epoch *transfer.StrictSnapshotEpoch, allowTargetSuperset bool) (validation.Result, error) {
+	mode := o.validationMode()
 	if mode == "" || mode == validation.ModeCountOnly {
 		return validation.Result{}, nil
 	}
@@ -333,13 +353,23 @@ func (o *Orchestrator) runDeepValidationResult(ctx context.Context) (validation.
 		return validation.Result{}, fmt.Errorf("validation.mode %q is not recognized; valid values are count_only, null_parity, sample", mode)
 	}
 
+	sampleRows := o.config.Migration.Validation.SampleRows
+	legacy := o.config.Migration.Validation.Mode == "" && o.config.Migration.SampleValidation
+	if sampleRows == 0 && legacy {
+		sampleRows = o.config.Migration.SampleSize
+		if sampleRows <= 0 {
+			sampleRows = 100
+		}
+	}
 	cfg := validation.Config{
-		Mode:              mode,
-		SampleRows:        o.config.Migration.Validation.SampleRows,
-		SampleRowsPercent: o.config.Migration.Validation.SampleRowsPercent,
-		HashColumns:       o.config.Migration.Validation.HashColumns,
-		FailOnMismatch:    o.config.Migration.Validation.FailOnMismatch,
-		MaxParallel:       o.config.Migration.Validation.MaxParallel,
+		SampleOnly:          legacy,
+		AllowTargetSuperset: allowTargetSuperset,
+		Mode:                mode,
+		SampleRows:          sampleRows,
+		SampleRowsPercent:   o.config.Migration.Validation.SampleRowsPercent,
+		HashColumns:         o.config.Migration.Validation.HashColumns,
+		FailOnMismatch:      o.config.Migration.Validation.FailOnMismatch,
+		MaxParallel:         o.config.Migration.Validation.MaxParallel,
 	}
 	if s := o.config.Migration.Validation.Timeout; s != "" {
 		d, err := time.ParseDuration(s)
@@ -355,7 +385,20 @@ func (o *Orchestrator) runDeepValidationResult(ctx context.Context) (validation.
 		Schema: o.config.Source.Schema,
 		// Source identifiers are used verbatim — dmt doesn't
 		// rewrite them when extracting the schema.
-		IdentifierFor: nil,
+		IdentifierFor:   nil,
+		ValueConverters: transferValueConverters(o.sourcePool.DBType(), o.targetPool.DBType()),
+	}
+	if epoch != nil {
+		src.DB = epoch.ValidationQueryer()
+		// PostgreSQL uses one pinned transaction for these queries.
+		if epoch.DBType() == "postgres" {
+			cfg.MaxParallel = 1
+		}
+	} else if o.config.Migration.StrictConsistency && o.validationRunID != "" {
+		// Per-table snapshots close with their table, and a resume cannot
+		// reopen the snapshot earlier attempts read; comparing live rows
+		// against data copied from a past instant would report false drift.
+		cfg.SourceUnavailable = "the source snapshot the transfer read is closed (per-table scope or resumed run)"
 	}
 	tgt := validation.Endpoint{
 		DB:     o.targetPool.DB(),
@@ -383,6 +426,13 @@ func (o *Orchestrator) runDeepValidationResult(ctx context.Context) (validation.
 		logging.Info("%s", strings.TrimRight(rendered, "\n"))
 	}
 
+	for _, table := range result.Tables {
+		for _, pass := range table.Passes {
+			if pass.ExecutionError {
+				return result, fmt.Errorf("deep validation (%s) could not complete %s for %s", mode, pass.Pass, table.TableName)
+			}
+		}
+	}
 	if result.HasFailure() && cfg.FailOnMismatchOrDefault() {
 		return result, fmt.Errorf("deep validation (%s) failed", mode)
 	}
@@ -416,12 +466,15 @@ func validationRowCountResult(r tableValidationResult, failed bool) ValidationRo
 	return out
 }
 
-func validationModeForResult(mode string) string {
-	mode = strings.TrimSpace(mode)
+func (o *Orchestrator) validationMode() validation.Mode {
+	mode := o.config.Migration.Validation.Mode
 	if mode == "" {
-		return string(validation.ModeCountOnly)
+		if o.config.Migration.SampleValidation {
+			return validation.ModeSample
+		}
+		return validation.ModeCountOnly
 	}
-	return mode
+	return validation.Mode(mode)
 }
 
 // targetIdentifierTransform returns the per-driver identifier
@@ -591,142 +644,4 @@ func (r tableValidationResult) snapshotDriftDetail() string {
 		return "; live source is unchanged since the snapshot"
 	}
 	return fmt.Sprintf("; live source has drifted %+d %s since the snapshot", drift, rowNoun(drift))
-}
-
-// validateSamples performs sample data validation by comparing random rows
-func (o *Orchestrator) validateSamples(ctx context.Context) error {
-	sampleSize := o.config.Migration.SampleSize
-	if sampleSize <= 0 {
-		sampleSize = 100
-	}
-
-	logging.Info("\nSample Validation (n=%d per table):", sampleSize)
-	logging.Info("------------------------------------")
-
-	var failed bool
-	for _, t := range o.tables {
-		if !t.HasPK() {
-			logging.Debug("%-30s SKIP (no PK)", t.Name)
-			continue
-		}
-
-		// Build sample query based on source database type
-		var sampleQuery string
-		if o.sourcePool.DBType() == "postgres" {
-			// PostgreSQL source syntax
-			pkCols := make([]string, len(t.PrimaryKey))
-			for i, col := range t.PrimaryKey {
-				pkCols[i] = fmt.Sprintf("%q", col)
-			}
-			pkColList := strings.Join(pkCols, ", ")
-			sampleQuery = fmt.Sprintf(`
-				SELECT %s FROM %s.%q
-				ORDER BY random()
-				LIMIT %d
-			`, pkColList, t.Schema, t.Name, sampleSize)
-		} else {
-			// SQL Server source syntax
-			pkCols := make([]string, len(t.PrimaryKey))
-			for i, col := range t.PrimaryKey {
-				pkCols[i] = fmt.Sprintf("[%s]", col)
-			}
-			pkColList := strings.Join(pkCols, ", ")
-			tableHint := "WITH (NOLOCK)"
-			if o.config.Migration.StrictConsistency {
-				tableHint = ""
-			}
-			sampleQuery = fmt.Sprintf(`
-				SELECT TOP %d %s FROM [%s].[%s] %s
-				ORDER BY NEWID()
-			`, sampleSize, pkColList, t.Schema, t.Name, tableHint)
-		}
-
-		rows, err := o.sourcePool.DB().QueryContext(ctx, sampleQuery)
-		if err != nil {
-			logging.Error("%-30s ERROR: %v", t.Name, err)
-			continue
-		}
-
-		// Collect sample PK tuples (each is a slice of values)
-		var pkTuples [][]any
-		for rows.Next() {
-			// Create slice to hold all PK column values
-			pkValues := make([]any, len(t.PrimaryKey))
-			pkPtrs := make([]any, len(t.PrimaryKey))
-			for i := range pkValues {
-				pkPtrs[i] = &pkValues[i]
-			}
-
-			if err := rows.Scan(pkPtrs...); err != nil {
-				continue
-			}
-			pkTuples = append(pkTuples, pkValues)
-		}
-		rows.Close()
-
-		if len(pkTuples) == 0 {
-			logging.Debug("%-30s SKIP (no rows)", t.Name)
-			continue
-		}
-
-		// Check if these PK tuples exist in target
-		missingCount := 0
-		for _, pkTuple := range pkTuples {
-			exists, err := o.checkRowExistsInTarget(ctx, t, pkTuple)
-			if err != nil || !exists {
-				missingCount++
-			}
-		}
-
-		if missingCount == 0 {
-			logging.Info("%-30s OK (%d samples)", t.Name, len(pkTuples))
-		} else {
-			logging.Error("%-30s FAIL (%d/%d missing)", t.Name, missingCount, len(pkTuples))
-			failed = true
-		}
-	}
-
-	if failed {
-		return fmt.Errorf("sample validation failed")
-	}
-	return nil
-}
-
-// checkRowExistsInTarget checks if a row with the given PK values exists in target
-func (o *Orchestrator) checkRowExistsInTarget(ctx context.Context, t source.Table, pkTuple []any) (bool, error) {
-	var checkQuery string
-	var args []any
-
-	if o.targetPool.DBType() == "postgres" {
-		// PostgreSQL target
-		whereClauses := make([]string, len(t.PrimaryKey))
-		for i, col := range t.PrimaryKey {
-			whereClauses[i] = fmt.Sprintf("%q = $%d", col, i+1)
-		}
-		whereClause := strings.Join(whereClauses, " AND ")
-		checkQuery = fmt.Sprintf(
-			`SELECT EXISTS(SELECT 1 FROM %s.%q WHERE %s)`,
-			o.config.Target.Schema, t.Name, whereClause,
-		)
-		args = pkTuple
-		var exists bool
-		err := o.targetPool.QueryRowRaw(ctx, checkQuery, &exists, args...)
-		return exists, err
-	} else {
-		// SQL Server target
-		whereClauses := make([]string, len(t.PrimaryKey))
-		args = make([]any, len(t.PrimaryKey))
-		for i, col := range t.PrimaryKey {
-			whereClauses[i] = fmt.Sprintf("[%s] = @p%d", col, i+1)
-			args[i] = sql.Named(fmt.Sprintf("p%d", i+1), pkTuple[i])
-		}
-		whereClause := strings.Join(whereClauses, " AND ")
-		checkQuery = fmt.Sprintf(
-			`SELECT CASE WHEN EXISTS(SELECT 1 FROM [%s].[%s] WHERE %s) THEN 1 ELSE 0 END`,
-			o.config.Target.Schema, t.Name, whereClause,
-		)
-		var exists int
-		err := o.targetPool.QueryRowRaw(ctx, checkQuery, &exists, args...)
-		return exists == 1, err
-	}
 }

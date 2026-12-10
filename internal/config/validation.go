@@ -2,7 +2,9 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strings"
+	"time"
 )
 
 func (c *Config) validate() error {
@@ -62,6 +64,21 @@ func (c *Config) validate() error {
 	}
 
 	// Validate migration settings
+	v := c.Migration.Validation
+	switch v.Mode {
+	case "", "count_only", "null_parity", "sample":
+	default:
+		return fmt.Errorf("migration.validation.mode must be count_only, null_parity, or sample; got %q", v.Mode)
+	}
+	if v.Timeout != "" {
+		duration, err := time.ParseDuration(v.Timeout)
+		if err != nil || duration <= 0 {
+			return fmt.Errorf("migration.validation.timeout must be a positive Go duration; got %q", v.Timeout)
+		}
+	}
+	if v.SampleRows < 0 || math.IsNaN(v.SampleRowsPercent) || math.IsInf(v.SampleRowsPercent, 0) || v.SampleRowsPercent < 0 || v.SampleRowsPercent > 100 || v.MaxParallel < 0 {
+		return fmt.Errorf("migration.validation requires nonnegative sample_rows and max_parallel, and sample_rows_percent between 0 and 100")
+	}
 	if c.Migration.TargetMode != "drop_recreate" && c.Migration.TargetMode != "upsert" {
 		return fmt.Errorf("migration.target_mode must be 'drop_recreate' or 'upsert'")
 	}

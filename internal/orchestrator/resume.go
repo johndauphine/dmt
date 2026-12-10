@@ -318,7 +318,7 @@ func (o *Orchestrator) Resume(ctx context.Context) (resumeErr error) {
 		// Validate
 		o.setPhase("validating")
 		logging.Debug("Validating...")
-		if err := o.Validate(ctx); err != nil {
+		if err := o.validateMigration(ctx, strictEpoch); err != nil {
 			o.state.CompleteRun(run.ID, "failed", err.Error())
 			o.notifyFailure(run.ID, err, time.Since(startTime))
 			return err
@@ -382,7 +382,7 @@ func (o *Orchestrator) Resume(ctx context.Context) (resumeErr error) {
 	o.setPhase("transfer")
 	logging.Debug("Transferring data...")
 	transferStart := time.Now()
-	tableFailures, err := o.transferAll(ctx, run.ID, buildResult, tablesToTransfer, true, strictEpoch)
+	tableFailures, _, err := o.transferAll(ctx, run.ID, buildResult, tablesToTransfer, true, strictEpoch)
 	transferDuration := time.Since(transferStart)
 	if err != nil {
 		if checkpoint.IsRequiredWriteError(err) {
@@ -438,18 +438,10 @@ func (o *Orchestrator) Resume(ctx context.Context) (resumeErr error) {
 	// Validate successful tables
 	o.setPhase("validating")
 	logging.Debug("Validating...")
-	if err := o.Validate(ctx); err != nil {
+	if err := o.validateMigration(ctx, strictEpoch); err != nil {
 		o.state.CompleteRun(run.ID, "failed", err.Error())
 		o.notifyFailure(run.ID, err, time.Since(startTime))
 		return err
-	}
-
-	// Sample validation if enabled
-	if o.config.Migration.SampleValidation {
-		logging.Debug("Running sample validation...")
-		if err := o.validateSamples(ctx); err != nil {
-			logging.Warn("Warning: sample validation failed: %v", err)
-		}
 	}
 
 	// Count rows actually transferred this resume from checkpoint state (the

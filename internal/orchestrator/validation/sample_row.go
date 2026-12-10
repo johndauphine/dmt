@@ -67,9 +67,10 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 	pks, err := samplePKValues(ctx, src, table, n)
 	if err != nil {
 		return PassResult{
-			Pass:   "sample_row",
-			Status: "fail",
-			Detail: fmt.Sprintf("source PK sampling failed: %v", err),
+			Pass:           "sample_row",
+			Status:         "fail",
+			ExecutionError: true,
+			Detail:         fmt.Sprintf("source PK sampling failed: %v", err),
 		}
 	}
 	if len(pks) == 0 {
@@ -83,11 +84,12 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 	cols := allColumnNames(table)
 	pkCols := pkColumnNames(table)
 
-	var missing, mismatched int
+	var missing, mismatched, queryErrors, disappeared int
 	var findings []Finding
 	for _, pk := range pks {
 		srcDigest, srcFound, err := fetchRowDigest(ctx, src, table, cols, pkCols, pk)
 		if err != nil {
+			queryErrors++
 			findings = append(findings, Finding{
 				Pass:     "sample_row",
 				Table:    table.Name,
@@ -96,8 +98,11 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 			})
 			continue
 		}
-		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, pk)
+		// The target stores the transfer's normalized key values, so look the
+		// row up by those rather than by the raw source representation.
+		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, src.normalize(table, pkCols, pk))
 		if err != nil {
+			queryErrors++
 			findings = append(findings, Finding{
 				Pass:     "sample_row",
 				Table:    table.Name,
@@ -111,7 +116,7 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		// true (unless concurrent activity is deleting under us).
 		// tgtFound=false → missing row.
 		if !srcFound {
-			// Treat as warning — racy, not a migration bug per se.
+			disappeared++
 			continue
 		}
 		if !tgtFound {
@@ -136,6 +141,9 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		}
 	}
 
+	if len(findings) == 0 && disappeared > 0 {
+		return PassResult{Pass: "sample_row", Status: "warn", Detail: fmt.Sprintf("%d sampled source rows disappeared before comparison", disappeared)}
+	}
 	if len(findings) == 0 {
 		return PassResult{
 			Pass:   "sample_row",
@@ -144,10 +152,11 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		}
 	}
 	return PassResult{
-		Pass:   "sample_row",
-		Status: "fail",
-		Detail: fmt.Sprintf("%d sampled rows; %d missing, %d value-mismatch",
-			len(pks), missing, mismatched),
+		Pass:           "sample_row",
+		Status:         "fail",
+		ExecutionError: queryErrors > 0,
+		Detail: fmt.Sprintf("%d sampled rows; %d missing, %d value-mismatch, %d query errors, %d source rows disappeared",
+			len(pks), missing, mismatched, queryErrors, disappeared),
 		Findings: findings,
 	}
 }
@@ -277,6 +286,7 @@ func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
 		return nil, false, fmt.Errorf("scan: %w", err)
 	}
 
+	scanVals = ep.normalize(table, cols, scanVals)
 	h := sha256.New()
 	enc := CanonicalEncoder{}
 	for i := range cols {
@@ -285,6 +295,24 @@ func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
 		}
 	}
 	return h.Sum(nil), true, nil
+}
+
+// normalize applies the endpoint's transfer value converters to vals, which
+// hold the named columns of table in order. It returns vals unchanged when
+// the endpoint has no converters, and never mutates the caller's slice.
+func (ep Endpoint) normalize(table source.Table, cols []string, vals []any) []any {
+	if ep.ValueConverters == nil {
+		return vals
+	}
+	convs := ep.ValueConverters(table, cols)
+	out := make([]any, len(vals))
+	for i, v := range vals {
+		if i < len(convs) && convs[i] != nil {
+			v = convs[i](v)
+		}
+		out[i] = v
+	}
+	return out
 }
 
 func equalDigests(a, b []byte) bool {

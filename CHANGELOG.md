@@ -25,6 +25,30 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Validation: sample validation now reads the source through the same
+  strict-consistency snapshot the transfer used, on fresh runs and both resume
+  paths; a fresh PostgreSQL migration-scoped run keeps its transfer snapshot
+  open until validation finishes. When that snapshot is gone (per-table scope
+  or a resumed run) sampling is reported as skipped rather than comparing live
+  rows. Sampled source values are normalized with the transfer's value
+  converters, so e.g. a SQL Server `uniqueidentifier` compares as the UUID
+  text the target stores. Failed validation queries now fail the run
+  even with `validation.fail_on_mismatch: false`; vanished source rows are
+  reported as a warning; NULL parity is skipped in upsert mode, where
+  target-only rows make whole-table NULL counts incomparable; and legacy
+  `sample_validation` no longer adds NULL parity unless `validation.mode`
+  asks for it (#745).
+- Config: invalid migration settings are rejected before execution, including
+  unknown keys reached through YAML aliases and NaN/Inf
+  `validation.sample_rows_percent`. `dmt setup` and the TUI `/setup` wizard
+  report an existing config that fails to load instead of silently starting a
+  new one (#745).
+- Windows: replacing the AI type-mapping cache retries sharing violations
+  while another handle holds the file, and CI now builds and smoke-tests on
+  Windows (#745).
+- WebUI: a run releases its database connections before it reports
+  completed, so a client that opens a file-based SQLite target as soon as the
+  run finishes no longer hits "database is locked" (#745).
 - WebUI: a finished migration is announced once, when it finishes. The
   completed/failed toast and desktop notification fired on every run-state
   refresh — SSE, the run-pill poll, and each dashboard mount — so toasts

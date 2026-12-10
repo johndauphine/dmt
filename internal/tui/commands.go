@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -153,57 +154,43 @@ Built with Go and Bubble Tea.`, version.Version, version.Description)
 		return func() tea.Msg { return BoxedOutputMsg(about) }
 
 	case "/setup":
-		m.mode = ModeSetup
-		m.setupState = setup.NewState()
-		m.textInput.Reset()
-		m.textInput.Placeholder = ""
-
-		// Seed Slack webhook from the global secrets file so the wizard
-		// shows the current value as Enter-to-keep, regardless of whether
-		// AI was previously configured. Capture Original too so a failed
-		// write can revert without leaving a misleading "configured" hint.
-		loadedWebhook := setup.LoadExistingSlackWebhook()
-		m.setupState.SlackWebhook = loadedWebhook
-		m.setupState.SlackWebhookOriginal = loadedWebhook
-
 		configFile, profileName, err := m.parseOriginArgs("/setup", parts)
 		if err != nil {
 			return errOutput(err)
 		}
-		// Always honor the requested path so /setup @newfile.yaml saves
-		// to newfile.yaml even when it doesn't exist yet. The os.Stat
-		// branch below only decides whether to *load* it.
-		m.setupState.ConfigPath = configFile
-		var loaded bool
-
+		state := setup.NewState()
+		state.ConfigPath = configFile
+		var cfg *config.Config
 		if profileName != "" {
-			if cfg, err := loadProfileConfig(profileName); err == nil {
-				m.setupState.Config = *cfg
-				m.setupState.ConfigPath = profileName + ".yaml"
-				loaded = true
+			cfg, err = loadProfileConfig(profileName)
+			if err != nil {
+				return errOutput(err)
 			}
-		}
-		if !loaded {
-			if _, err := os.Stat(configFile); err == nil {
-				// LoadRaw, not LoadWithOptions — placeholders like ${env:PASS}
-				// must survive a re-save so the wizard never writes resolved
-				// secrets to disk.
-				if cfg, err := config.LoadRaw(configFile); err == nil {
-					m.setupState.Config = *cfg
-					loaded = true
-				}
+			state.ConfigPath = profileName + ".yaml"
+		} else {
+			// Keep unresolved credential templates intact when editing.
+			cfg, err = config.LoadRaw(configFile)
+			// LoadRaw wraps the read error, so os.IsNotExist would miss it.
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return errOutput(fmt.Errorf("loading existing setup config %q: %w", configFile, err))
 			}
 		}
 
-		var header string
-		if loaded {
-			header = fmt.Sprintf("\n--- SETUP WIZARD: %s ---\n", m.setupState.ConfigPath)
-			m.setupState.CurrentStep = setup.StepEditOrNew
-			m.setupState.EditMode = true
+		m.mode = ModeSetup
+		m.setupState = state
+		m.textInput.Reset()
+		m.textInput.Placeholder = ""
+		state.SlackWebhook = setup.LoadExistingSlackWebhook()
+		state.SlackWebhookOriginal = state.SlackWebhook
+
+		if cfg != nil {
+			state.Config = *cfg
+			state.CurrentStep = setup.StepEditOrNew
+			state.EditMode = true
+			m.appendOutput(fmt.Sprintf("\n--- SETUP WIZARD: %s ---\n", state.ConfigPath))
 		} else {
-			header = "\n--- SETUP WIZARD ---\n"
+			m.appendOutput("\n--- SETUP WIZARD ---\n")
 		}
-		m.appendOutput(header)
 		return m.processSetupAutoSteps()
 
 	case "/wizard":

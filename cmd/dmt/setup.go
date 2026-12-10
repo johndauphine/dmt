@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -38,12 +39,14 @@ func runSetup(c *cli.Context) error {
 	// edit-vs-new and seeds each prompt with the user's prior values.
 	// LoadRaw (not Load) — placeholders like ${env:PASS} must survive a
 	// re-save so the wizard never writes resolved secrets to disk.
-	if _, err := os.Stat(state.ConfigPath); err == nil {
-		if cfg, err := config.LoadRaw(state.ConfigPath); err == nil {
-			state.Config = *cfg
-			state.CurrentStep = setup.StepEditOrNew
-			state.EditMode = true
-		}
+	cfg, err := config.LoadRaw(state.ConfigPath)
+	if err == nil {
+		state.Config = *cfg
+		state.CurrentStep = setup.StepEditOrNew
+		state.EditMode = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		// LoadRaw wraps the read error, so os.IsNotExist would miss it.
+		return fmt.Errorf("loading existing setup config %q: %w", state.ConfigPath, err)
 	}
 
 	fmt.Println("\n=== DMT Setup Wizard ===")

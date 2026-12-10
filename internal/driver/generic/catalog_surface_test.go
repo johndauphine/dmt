@@ -72,6 +72,7 @@ func TestCatalogValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	fixture := strings.ReplaceAll(string(valid), "\r\n", "\n")
 	t.Run("embedded sqlite catalog is valid", func(t *testing.T) {
 		if _, err := ParseCatalog(valid); err != nil {
 			t.Fatal(err)
@@ -79,14 +80,14 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("unknown field is rejected", func(t *testing.T) {
-		data := strings.Replace(string(valid), "name: sqlite", "name: sqlite\ntypo_field: x", 1)
+		data := strings.Replace(fixture, "name: sqlite", "name: sqlite\ntypo_field: x", 1)
 		if _, err := ParseCatalog([]byte(data)); err == nil {
 			t.Fatal("expected strict-decode error for unknown field")
 		}
 	})
 
 	t.Run("unknown arg symbol is rejected", func(t *testing.T) {
-		data := strings.Replace(string(valid), "no_max: [last_pk, limit]", "no_max: [bogus, limit]", 1)
+		data := strings.Replace(fixture, "no_max: [last_pk, limit]", "no_max: [bogus, limit]", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), `unknown symbol "bogus"`) {
 			t.Fatalf("err = %v", err)
@@ -94,7 +95,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("missing arg variant is rejected", func(t *testing.T) {
-		data := strings.Replace(string(valid), "with_max_date: [last_pk, max_pk, date_from, limit]", "", 1)
+		data := strings.Replace(fixture, "with_max_date: [last_pk, max_pk, date_from, limit]", "", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), "with_max_date is required") {
 			t.Fatalf("err = %v", err)
@@ -102,7 +103,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("malformed composite range query is rejected", func(t *testing.T) {
-		data := strings.Replace(string(valid), "AND {range_clause}{date_clause}", "AND {date_clause}", 1)
+		data := strings.Replace(fixture, "AND {range_clause}{date_clause}", "AND {date_clause}", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), "range_query must contain {range_clause}") {
 			t.Fatalf("err = %v", err)
@@ -110,7 +111,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("unknown dsn strategy is rejected", func(t *testing.T) {
-		data := strings.Replace(string(valid), "dsn_strategy: sqlite_file", "dsn_strategy: nope", 1)
+		data := strings.Replace(fixture, "dsn_strategy: sqlite_file", "dsn_strategy: nope", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), `dsn_strategy "nope"`) {
 			t.Fatalf("err = %v", err)
@@ -118,7 +119,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("unknown strict parallel strategy is rejected", func(t *testing.T) {
-		data := strings.Replace(string(valid), "strict_parallel_strategy: none", "strict_parallel_strategy: time_machine", 1)
+		data := strings.Replace(fixture, "strict_parallel_strategy: none", "strict_parallel_strategy: time_machine", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), `strict_parallel_strategy "time_machine"`) {
 			t.Fatalf("err = %v", err)
@@ -126,7 +127,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("unknown schema stats strategy is rejected", func(t *testing.T) {
-		data := strings.Replace(string(valid), "schema_stats:\n  strategy: sqlite", "schema_stats:\n  strategy: time_machine", 1)
+		data := strings.Replace(fixture, "schema_stats:\n  strategy: sqlite", "schema_stats:\n  strategy: time_machine", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), `schema_stats.strategy "time_machine"`) {
 			t.Fatalf("err = %v", err)
@@ -134,7 +135,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("schema stats capability must match strategy", func(t *testing.T) {
-		data := strings.Replace(string(valid), "schema_stats: true", "schema_stats: false", 1)
+		data := strings.Replace(fixture, "schema_stats: true", "schema_stats: false", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), "capabilities.schema_stats must be true") {
 			t.Fatalf("err = %v", err)
@@ -142,7 +143,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("schema stats none strategy rejects capability", func(t *testing.T) {
-		data := strings.Replace(string(valid), "schema_stats:\n  strategy: sqlite", "schema_stats:\n  strategy: none", 1)
+		data := strings.Replace(fixture, "schema_stats:\n  strategy: sqlite", "schema_stats:\n  strategy: none", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), "capabilities.schema_stats must be false") {
 			t.Fatalf("err = %v", err)
@@ -150,7 +151,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("query schema stats requires both statements", func(t *testing.T) {
-		data := strings.Replace(string(valid), "schema_stats:\n  strategy: sqlite", "schema_stats:\n  strategy: query", 1)
+		data := strings.Replace(fixture, "schema_stats:\n  strategy: sqlite", "schema_stats:\n  strategy: query", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), "schema_stats.table_stats is required") ||
 			!strings.Contains(err.Error(), "schema_stats.date_columns is required") {
@@ -159,7 +160,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("sqlite schema stats rejects query fields", func(t *testing.T) {
-		data := strings.Replace(string(valid), "  strategy: sqlite", "  strategy: sqlite\n  table_stats: SELECT 1", 1)
+		data := strings.Replace(fixture, "  strategy: sqlite", "  strategy: sqlite\n  table_stats: SELECT 1", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), "sqlite strategy does not accept query fields") {
 			t.Fatalf("err = %v", err)
@@ -167,7 +168,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("portless requires zero default port", func(t *testing.T) {
-		data := strings.Replace(string(valid), "default_port: 0", "default_port: 1", 1)
+		data := strings.Replace(fixture, "default_port: 0", "default_port: 1", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), "connection.portless") {
 			t.Fatalf("err = %v", err)
@@ -175,7 +176,7 @@ func TestCatalogValidation(t *testing.T) {
 	})
 
 	t.Run("zero default port requires portless", func(t *testing.T) {
-		data := strings.Replace(string(valid), "portless: true", "portless: false", 1)
+		data := strings.Replace(fixture, "portless: true", "portless: false", 1)
 		_, err := ParseCatalog([]byte(data))
 		if err == nil || !strings.Contains(err.Error(), "connection.portless") {
 			t.Fatalf("err = %v", err)

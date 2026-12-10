@@ -27,17 +27,19 @@ func (NullParity) Run(ctx context.Context, src, tgt Endpoint, table source.Table
 	srcCounts, err := countNullsPerColumn(ctx, src, table, cols)
 	if err != nil {
 		return PassResult{
-			Pass:   "null_parity",
-			Status: "fail",
-			Detail: fmt.Sprintf("source null-count query failed: %v", err),
+			Pass:           "null_parity",
+			Status:         "fail",
+			ExecutionError: true,
+			Detail:         fmt.Sprintf("source null-count query failed: %v", err),
 		}
 	}
 	tgtCounts, err := countNullsPerColumn(ctx, tgt, table, cols)
 	if err != nil {
 		return PassResult{
-			Pass:   "null_parity",
-			Status: "fail",
-			Detail: fmt.Sprintf("target null-count query failed: %v", err),
+			Pass:           "null_parity",
+			Status:         "fail",
+			ExecutionError: true,
+			Detail:         fmt.Sprintf("target null-count query failed: %v", err),
 		}
 	}
 

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestExternalizeSecrets(t *testing.T) {
 	// The secrets dir is 0700.
 	if di, err := os.Stat(filepath.Join(dir, "secrets")); err != nil {
 		t.Fatalf("secrets dir missing: %v", err)
-	} else if di.Mode().Perm() != 0o700 {
+	} else if runtime.GOOS != "windows" && di.Mode().Perm() != 0o700 {
 		t.Errorf("secrets dir perms = %v, want 0700", di.Mode().Perm())
 	}
 
@@ -52,7 +53,7 @@ func TestExternalizeSecrets(t *testing.T) {
 		if err != nil {
 			t.Fatalf("secret file for %s missing: %v", side, err)
 		}
-		if info.Mode().Perm() != 0o600 {
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Errorf("%s secret perms = %v, want 0600", side, info.Mode().Perm())
 		}
 		got, err := config.Expand("${file:" + p + "}")

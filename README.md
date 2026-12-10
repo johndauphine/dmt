@@ -1029,8 +1029,8 @@ applied.
 
 | Parameter | Required | Default | Description |
 |-----------|----------|---------|-------------|
-| `sample_validation` | No | `false` | Enable random row sampling to verify data integrity |
-| `sample_size` | No | 100 | Number of random rows per table to verify |
+| `validation.mode` | No | `count_only` | Use `sample` to compare sampled row values |
+| `validation.sample_rows` | No | 1000 | Number of rows per table to sample |
 
 **Performance Tuning:**
 
@@ -1233,8 +1233,9 @@ migration:
   strict_consistency: true           # Pin each table to one stable source transaction
 
   # Validation
-  sample_validation: true            # Verify random samples
-  sample_size: 500                   # Check 500 rows per table
+  validation:
+    mode: sample
+    sample_rows: 500
 
   # State persistence
   data_dir: /var/lib/dmt

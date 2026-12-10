@@ -55,6 +55,13 @@ type TransferRunner struct {
 	// Server strict consistency. It is opened once before jobs launch.
 	strictSnapshotEpoch *transfer.StrictSnapshotEpoch
 
+	// retainOwnedEpoch hands an epoch that Run opened itself (PostgreSQL, whose
+	// snapshot is taken here rather than by the orchestrator) back to the caller
+	// through retainedEpoch instead of closing it, so validation can sample the
+	// same source view the transfer read. The caller must close it.
+	retainOwnedEpoch bool
+	retainedEpoch    *transfer.StrictSnapshotEpoch
+
 	// execJob runs one job. It defaults to (*TransferRunner).executeJob and is
 	// overridable in tests so executeJobs' partition-dependency scheduling can
 	// be exercised without a live database (#648).
@@ -281,8 +288,11 @@ func (r *TransferRunner) Run(ctx context.Context, runID string, buildResult *Bui
 		defer func() {
 			stopEpochLog()
 			if ownsEpoch {
-				epoch.Close()
-				logging.Info("strict_consistency migration snapshot epoch released after %s", epoch.Age())
+				if r.retainOwnedEpoch {
+					r.retainedEpoch = epoch
+				} else {
+					releaseSnapshotEpoch(epoch)
+				}
 			}
 			r.strictSnapshotEpoch = nil
 		}()
@@ -484,7 +494,22 @@ func (o *Orchestrator) buildTransferJobs(ctx context.Context, runID string, tabl
 	return buildResult, nil
 }
 
-func (o *Orchestrator) transferAll(ctx context.Context, runID string, buildResult *BuildResult, tables []source.Table, resume bool, epoch *transfer.StrictSnapshotEpoch) ([]TableFailure, error) {
+// releaseSnapshotEpoch closes a migration snapshot epoch. Close is idempotent,
+// so callers may release early and again from a deferred cleanup.
+func releaseSnapshotEpoch(epoch *transfer.StrictSnapshotEpoch) {
+	if epoch == nil {
+		return
+	}
+	epoch.Close()
+	logging.Info("strict_consistency migration snapshot epoch released after %s", epoch.Age())
+}
+
+// transferAll runs the transfer jobs. On a fresh run it also returns the
+// migration snapshot epoch the runner opened itself (PostgreSQL), still open,
+// so validation can read the same source view; the caller must release it.
+// A resume never retains one: tables finished by an earlier attempt were read
+// from a snapshot that no longer exists, so a new one would not match them.
+func (o *Orchestrator) transferAll(ctx context.Context, runID string, buildResult *BuildResult, tables []source.Table, resume bool, epoch *transfer.StrictSnapshotEpoch) ([]TableFailure, *transfer.StrictSnapshotEpoch, error) {
 	// Execute jobs using TransferRunner. Error diagnosis runs through the
 	// deterministic catalog in internal/driver/errordiag (#173); the
 	// former AI-driven diagnoser was removed to avoid sending error
@@ -500,11 +525,14 @@ func (o *Orchestrator) transferAll(ctx context.Context, runID string, buildResul
 	)
 	runner.auditEvent = o.auditEvent
 	runner.strictSnapshotEpoch = epoch
+	runner.retainOwnedEpoch = !resume
 	runner.tuningTier = o.lastTuningTier
 
 	result, err := runner.Run(ctx, runID, buildResult, tables, resume)
+	retained := runner.retainedEpoch
 	if err != nil {
-		return nil, err
+		releaseSnapshotEpoch(retained)
+		return nil, nil, err
 	}
 
 	// Stash chunk retry count so the orchestrator can persist it with the run's
@@ -515,7 +543,7 @@ func (o *Orchestrator) transferAll(ctx context.Context, runID string, buildResul
 	o.lastExecutionChunkSizeMin = result.ExecutionChunkSizeMin
 	o.lastExecutionChunkSizeMax = result.ExecutionChunkSizeMax
 
-	return result.TableFailures, nil
+	return result.TableFailures, retained, nil
 }
 
 // firstPartitionGate coordinates one table's partitions (#648). done is closed

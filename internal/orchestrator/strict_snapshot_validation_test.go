@@ -177,3 +177,83 @@ func openStrictSnapshotValidationDB(t *testing.T, rows int) *sql.DB {
 	}
 	return db
 }
+
+func TestLegacySampleValidationDetectsDifferentValues(t *testing.T) {
+	orch := newStrictSnapshotValidationOrchestrator(t, 1, 1, false, nil, "")
+	orch.config.Migration.SampleValidation = true
+	orch.tables[0].PrimaryKey = []string{"id"}
+	orch.tables[0].PKColumns = []source.Column{{Name: "id"}}
+	orch.tables[0].Columns = []source.Column{{Name: "id"}, {Name: "label"}}
+	for _, endpoint := range []struct {
+		db    *sql.DB
+		label string
+	}{{orch.sourcePool.DB(), "source"}, {orch.targetPool.DB(), "target"}} {
+		if _, err := endpoint.db.Exec("ALTER TABLE items ADD COLUMN label TEXT"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := endpoint.db.Exec("UPDATE items SET label = ?", endpoint.label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := orch.ValidateDetailed(context.Background())
+	if err == nil || result.Mode != "sample" || !result.Failed || !strings.Contains(result.Deep.Tables[0].Passes[0].Detail, "1 value-mismatch") {
+		t.Fatalf("legacy sample validation must fail on differing values: result=%+v, err=%v", result, err)
+	}
+}
+
+func TestLegacySampleRespectsUpsertSupersetAndExplicitMode(t *testing.T) {
+	orch := newStrictSnapshotValidationOrchestrator(t, 1, 2, false, nil, "")
+	orch.config.Migration.TargetMode = "upsert"
+	orch.config.Migration.SampleValidation = true
+	orch.tables[0].PrimaryKey = []string{"id"}
+	orch.tables[0].PKColumns = []source.Column{{Name: "id"}}
+	orch.tables[0].Columns = []source.Column{{Name: "id"}, {Name: "label"}}
+	for _, db := range []*sql.DB{orch.sourcePool.DB(), orch.targetPool.DB()} {
+		if _, err := db.Exec("ALTER TABLE items ADD COLUMN label TEXT; UPDATE items SET label = 'matched' WHERE id = 1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx := context.Background()
+	result, err := orch.ValidateDetailed(ctx)
+	if err != nil || len(result.Deep.Tables[0].Passes) != 1 || result.Deep.Tables[0].Passes[0].Status != "ok" {
+		t.Fatalf("legacy sampling failed with target-only NULL: result=%+v err=%v", result, err)
+	}
+	orch.config.Migration.Validation.Mode = "count_only"
+	result, err = orch.ValidateDetailed(ctx)
+	if err != nil || result.Mode != "count_only" || len(result.Deep.Tables) != 0 {
+		t.Fatalf("explicit count_only should override legacy sampling: result=%+v err=%v", result, err)
+	}
+	orch.config.Migration.Validation.Mode = "sample"
+	result, err = orch.ValidateDetailed(ctx)
+	if err != nil || len(result.Deep.Tables[0].Passes) != 2 || result.Deep.Tables[0].Passes[0].Status != "skipped" || result.Deep.Tables[0].Passes[1].Status != "ok" {
+		t.Fatalf("explicit sample must skip NULL parity on a target superset: result=%+v err=%v", result, err)
+	}
+
+	logOnly := false
+	orch.config.Migration.Validation.FailOnMismatch = &logOnly
+	if _, err := orch.targetPool.DB().Exec("UPDATE items SET label = 'mismatch' WHERE id = 1"); err != nil {
+		t.Fatal(err)
+	}
+	result, err = orch.ValidateDetailed(ctx)
+	if err != nil || !result.Deep.HasFailure() {
+		t.Fatalf("log-only mismatch must remain in results: result=%+v err=%v", result, err)
+	}
+	orch.tables[0].PKColumns = nil
+	result, err = orch.ValidateDetailed(ctx)
+	if err == nil || !result.Failed || !result.Deep.Tables[0].Passes[1].ExecutionError {
+		t.Fatalf("query failure must propagate with log-only mismatch policy: result=%+v err=%v", result, err)
+	}
+}
+
+func TestSampleDoesNotCompareLiveRowsAgainstClosedStrictSnapshot(t *testing.T) {
+	orch := newStrictSnapshotValidationOrchestrator(t, 2, 1, true, int64Pointer(1), "run-664")
+	orch.config.Migration.SampleValidation = true
+	orch.tables[0].PrimaryKey = []string{"id"}
+	orch.tables[0].PKColumns = []source.Column{{Name: "id"}}
+	orch.tables[0].Columns = []source.Column{{Name: "id"}}
+	result, err := orch.ValidateDetailed(context.Background())
+	if err != nil || len(result.Deep.Tables) != 1 || result.Deep.Tables[0].Passes[0].Status != "skipped" {
+		t.Fatalf("closed strict snapshot must be reported without comparing live rows: result=%+v err=%v", result, err)
+	}
+}

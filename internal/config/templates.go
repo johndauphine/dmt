@@ -147,6 +147,9 @@ func expandRawMapping(node *yaml.Node, typ reflect.Type, expandStrings bool) err
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			key := node.Content[i]
 			value := node.Content[i+1]
+			for key.Kind == yaml.AliasNode {
+				key = key.Alias
+			}
 			fieldType, ok := fields[key.Value]
 			if !ok {
 				continue
