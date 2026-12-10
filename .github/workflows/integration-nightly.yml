@@ -140,13 +140,17 @@ jobs:
         # CLI. psql and sqlite3 are preinstalled on ubuntu-latest.
         # `apt-get install -y` fails the job on missing tools — we
         # don't want the next step to run against a missing client.
+        # --no-upgrade: the runner image preinstalls MySQL client and
+        # server; upgrading them drags in mysql-server, whose postinst
+        # fails on the runner. Install only what is missing.
         run: |
           set -euo pipefail
           curl https://packages.microsoft.com/keys/microsoft.asc | sudo tee /etc/apt/trusted.gpg.d/microsoft.asc
           curl https://packages.microsoft.com/config/ubuntu/22.04/prod.list | sudo tee /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
-          sudo ACCEPT_EULA=Y apt-get install -y mssql-tools18 unixodbc mysql-client
+          sudo ACCEPT_EULA=Y apt-get install -y --no-upgrade mssql-tools18 unixodbc mysql-client
           echo "/opt/mssql-tools18/bin" >> "$GITHUB_PATH"
+          which mysql
           which psql
           which sqlite3
 
