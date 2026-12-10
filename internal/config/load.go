@@ -2,9 +2,11 @@ package config
 
 import (
 	"fmt"
-	"gopkg.in/yaml.v3"
 	"os"
 	"path/filepath"
+	"reflect"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Load reads configuration from a YAML file.
@@ -55,6 +57,9 @@ func LoadRaw(path string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &node); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
+	if err := rejectUnknownConfigKeys(&node, reflect.TypeFor[Config](), "", nil); err != nil {
+		return nil, fmt.Errorf("parsing config: %w", err)
+	}
 	if err := expandRawNonStringTemplates(&node); err != nil {
 		return nil, fmt.Errorf("expanding non-string templates: %w", err)
 	}
@@ -64,6 +69,66 @@ func LoadRaw(path string) (*Config, error) {
 		return nil, fmt.Errorf("decoding config: %w", err)
 	}
 	return &cfg, nil
+}
+
+func rejectUnknownConfigKeys(node *yaml.Node, typ reflect.Type, path string, active map[*yaml.Node]bool) error {
+	if active == nil {
+		active = make(map[*yaml.Node]bool)
+	}
+	if active[node] {
+		return fmt.Errorf("line %d: recursive YAML alias", node.Line)
+	}
+	active[node] = true
+	defer delete(active, node)
+	typ = derefType(typ)
+	switch node.Kind {
+	case yaml.DocumentNode:
+		return rejectUnknownConfigKeys(node.Content[0], typ, path, active)
+	case yaml.AliasNode:
+		return rejectUnknownConfigKeys(node.Alias, typ, path, active)
+	case yaml.SequenceNode:
+		element := typ
+		if typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array {
+			element = typ.Elem()
+		}
+		for _, child := range node.Content {
+			if err := rejectUnknownConfigKeys(child, element, path, active); err != nil {
+				return err
+			}
+		}
+	case yaml.MappingNode:
+		if typ.Kind() != reflect.Struct && typ.Kind() != reflect.Map {
+			return nil
+		}
+		var fields map[string]reflect.Type
+		if typ.Kind() == reflect.Struct {
+			fields = yamlFieldTypes(typ)
+		}
+		for i := 0; i < len(node.Content); i += 2 {
+			key, value := node.Content[i], node.Content[i+1]
+			if key.Tag == "!!merge" {
+				if err := rejectUnknownConfigKeys(value, typ, path, active); err != nil {
+					return err
+				}
+				continue
+			}
+			fieldPath := key.Value
+			if path != "" {
+				fieldPath = path + "." + fieldPath
+			}
+			field := fields[key.Value]
+			if typ.Kind() == reflect.Map {
+				field = typ.Elem()
+			}
+			if field == nil {
+				return fmt.Errorf("line %d: unknown configuration key %s", key.Line, fieldPath)
+			}
+			if err := rejectUnknownConfigKeys(value, field, fieldPath, active); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // LoadBytes reads configuration from YAML bytes.
@@ -80,6 +145,9 @@ func LoadBytes(data []byte) (*Config, error) {
 
 	var cfg Config
 	if node.Kind != 0 {
+		if err := rejectUnknownConfigKeys(&node, reflect.TypeFor[Config](), "", nil); err != nil {
+			return nil, fmt.Errorf("parsing config: %w", err)
+		}
 		if err := expandAllTemplates(&node); err != nil {
 			return nil, fmt.Errorf("expanding templates: %w", err)
 		}
