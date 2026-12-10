@@ -375,6 +375,11 @@ func (r *Reader) loadColumns(ctx context.Context, t *driver.Table) error {
 		for i := range t.Columns {
 			if identity[t.Columns[i].Name] {
 				t.Columns[i].IsIdentity = true
+				// An identity column never holds NULL. SQLite's describe
+				// reports a rowid-alias INTEGER PRIMARY KEY as nullable
+				// anyway; left as-is, targets that refuse nullable keys
+				// (ClickHouse ORDER BY) reject the table.
+				t.Columns[i].IsNullable = false
 			}
 		}
 	}

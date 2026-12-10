@@ -25,6 +25,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- ClickHouse: migrating a table with an identity / auto-increment key to
+  ClickHouse no longer fails at CREATE TABLE. ClickHouse has no identity
+  columns, so the column is created as a plain column that keeps the
+  transferred values, and the SQLite reader now reports AUTOINCREMENT keys
+  as NOT NULL so they can be used in the ClickHouse sort key.
 - Validation: sample validation now reads the source through the same
   strict-consistency snapshot the transfer used, on fresh runs and both resume
   paths; a fresh PostgreSQL migration-scoped run keeps its transfer snapshot
