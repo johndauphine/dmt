@@ -178,7 +178,14 @@ func (s *Server) applySessionAudit(cfg *config.Config) {
 func (s *Server) execute(ctx context.Context, cancel context.CancelFunc, orch *orchestrator.Orchestrator, kind runKind, runID string, teardownObs func()) {
 	defer s.runWg.Done()
 	defer cancel()
-	defer orch.Close()
+	closed := false
+	closeOrch := func() {
+		if !closed {
+			closed = true
+			orch.Close()
+		}
+	}
+	defer closeOrch()
 	if teardownObs != nil {
 		defer teardownObs()
 	}
@@ -209,6 +216,10 @@ func (s *Server) execute(ctx context.Context, cancel context.CancelFunc, orch *o
 	if res, err := orch.GetRunResult(runID); err == nil && res != nil {
 		counts = runCounts{rows: res.RowsTransferred, rps: res.RowsPerSecond, tablesDone: res.TablesSuccess, tablesTotal: res.TablesTotal, tablesFailed: res.TablesFailed}
 	}
+	// Release this run's database handles before announcing the terminal
+	// state: a client that reacts to "completed" by opening a file-based
+	// target (SQLite) must not race connections this run still holds.
+	closeOrch()
 	// Record terminal state while still holding the single-flight slot, stop
 	// relaying progress, publish the terminal event, then release the slot.
 	// Ordering matters: releasing the slot first would let a successor run

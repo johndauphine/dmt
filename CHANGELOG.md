@@ -46,6 +46,9 @@ All notable changes to this project will be documented in this file.
 - Windows: replacing the AI type-mapping cache retries sharing violations
   while another handle holds the file, and CI now builds and smoke-tests on
   Windows (#745).
+- WebUI: a run releases its database connections before it reports
+  completed, so a client that opens a file-based SQLite target as soon as the
+  run finishes no longer hits "database is locked" (#745).
 - WebUI: a finished migration is announced once, when it finishes. The
   completed/failed toast and desktop notification fired on every run-state
   refresh — SSE, the run-pill poll, and each dashboard mount — so toasts
