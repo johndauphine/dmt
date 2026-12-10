@@ -388,14 +388,6 @@ func (o *Orchestrator) Run(ctx context.Context) (runErr error) {
 		return err
 	}
 
-	// Sample validation if enabled
-	if o.config.Migration.SampleValidation {
-		logging.Debug("Running sample validation...")
-		if err := o.validateSamples(ctx); err != nil {
-			logging.Warn("Warning: sample validation failed: %v", err)
-		}
-	}
-
 	// Calculate stats for notification. Use checkpointed rows-done
 	// (the same source as the run-summary box), not the source-side
 	// RowCount estimates — those come from stats-based fast counts and

@@ -123,8 +123,6 @@ migration:
   #   type_change: log            # auto | log | fail; auto only applies widened source types (default: log)
 
   # Validation options
-  sample_validation: false      # Enable sample data validation after row count check
-  sample_size: 100              # Number of random rows to sample per table
 
   # Runtime parameter tuning. Enabled by default — a deterministic
   # rule-based controller polls metrics every runtime_tuning_interval

@@ -177,3 +177,25 @@ func openStrictSnapshotValidationDB(t *testing.T, rows int) *sql.DB {
 	}
 	return db
 }
+
+func TestLegacySampleValidationDetectsDifferentValues(t *testing.T) {
+	orch := newStrictSnapshotValidationOrchestrator(t, 1, 1, false, nil, "")
+	orch.config.Migration.SampleValidation = true
+	orch.tables[0].PrimaryKey = []string{"id"}
+	orch.tables[0].Columns = []source.Column{{Name: "id"}, {Name: "label"}}
+	for _, endpoint := range []struct {
+		db    *sql.DB
+		label string
+	}{{orch.sourcePool.DB(), "source"}, {orch.targetPool.DB(), "target"}} {
+		if _, err := endpoint.db.Exec("ALTER TABLE items ADD COLUMN label TEXT"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := endpoint.db.Exec("UPDATE items SET label = ?", endpoint.label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := orch.ValidateDetailed(context.Background())
+	if err == nil || result.Mode != "sample" || !result.Failed {
+		t.Fatalf("legacy sample validation must fail on differing values: result=%+v, err=%v", result, err)
+	}
+}
