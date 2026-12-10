@@ -3,6 +3,7 @@ package secrets
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -549,7 +550,7 @@ encryption:
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if info.Mode().Perm() != SecureFileMode {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != SecureFileMode {
 		t.Fatalf("secrets file mode = %v, want %v", info.Mode().Perm(), os.FileMode(SecureFileMode))
 	}
 }

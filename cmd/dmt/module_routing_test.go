@@ -20,7 +20,7 @@ func TestModulePathMatchesVersionMajor(t *testing.T) {
 
 	major := strings.Split(strings.TrimPrefix(version.Version, "v"), ".")[0]
 	want := "module " + moduleRoot + "/v" + major
-	if !strings.HasPrefix(string(goMod), want+"\n") {
+	if strings.TrimSuffix(strings.SplitN(string(goMod), "\n", 2)[0], "\r") != want {
 		t.Fatalf("go.mod module directive must be %q for version %q", want, version.Version)
 	}
 }

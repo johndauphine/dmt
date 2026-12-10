@@ -51,6 +51,19 @@ jobs:
       - name: go test -race
         run: go test ./... -race -short -timeout 5m
 
+  windows:
+    name: Windows build and smoke tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go build ./...
+      - run: go test -short ./cmd/dmt ./internal/config ./internal/checkpoint ./internal/driver ./internal/driver/generic ./internal/secrets ./internal/setup
+      - run: go test ./internal/webui -run '^TestMigrationThroughAPI$' -count=1
+
   lint:
     name: golangci-lint
     runs-on: ubuntu-latest

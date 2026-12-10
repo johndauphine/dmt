@@ -3,11 +3,14 @@ package driver
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/johndauphine/dmt/v5/internal/logging"
@@ -17,7 +20,7 @@ import (
 // (#177). Used by the on-disk format and by `dmt cache clear --ai-only`
 // to invalidate AI entries on model upgrade without touching anything
 // else. The read path defensively bypasses entries tagged
-// SourceDeterministic — the deterministic mapper is the source of truth
+// SourceDeterministic â€” the deterministic mapper is the source of truth
 // for those mappings and nothing should be persisting them, but if a
 // legacy run did, ignore them rather than honoring stale state.
 type CacheSource string
@@ -136,7 +139,7 @@ func (c *TypeMappingCache) SetAIWithMetadata(key, value, provider, model string)
 	}
 }
 
-// All returns the flat (key → result string) view used by callers that
+// All returns the flat (key â†’ result string) view used by callers that
 // don't need provenance (ExportCache, debug counts). Deterministic-
 // tagged entries are excluded for consistency with Get.
 func (c *TypeMappingCache) All() map[string]string {
@@ -214,7 +217,7 @@ type cacheFilePayload struct {
 }
 
 func (m *AITypeMapper) loadCache() error {
-	data, err := os.ReadFile(m.cacheFile)
+	data, err := readCacheFile(m.cacheFile)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -224,7 +227,7 @@ func (m *AITypeMapper) loadCache() error {
 
 	// Try the v2+ provenance-tagged format. json.Unmarshal silently
 	// ignores top-level keys it doesn't recognize, so this also succeeds
-	// (with Mappings == nil) on a legacy flat-map file — the nil check
+	// (with Mappings == nil) on a legacy flat-map file â€” the nil check
 	// below triggers the legacy migration path.
 	var payload cacheFilePayload
 	if err := json.Unmarshal(data, &payload); err == nil && payload.Mappings != nil {
@@ -244,7 +247,7 @@ func (m *AITypeMapper) loadCache() error {
 
 	// Legacy pre-#177 format: flat `{key: result-string}`. The old code
 	// only ever wrote AI mappings here, so migrate every entry as
-	// SourceAI (defense-in-depth — if a non-AI writer ever did exist
+	// SourceAI (defense-in-depth â€” if a non-AI writer ever did exist
 	// under the old code, tagging it SourceAI surfaces it via
 	// --ai-only clear, which is the safer default).
 	var legacy map[string]string
@@ -285,7 +288,7 @@ func (m *AITypeMapper) saveCache() error {
 // atomicWriteCacheFile writes data to path atomically: it stages the content in
 // a temp file in the same directory, fsyncs it, then renames it over the target.
 // A reader therefore never observes a partial file, and a crash or interleaved
-// write can't corrupt the cache — a torn file would fail the checksum on load
+// write can't corrupt the cache â€” a torn file would fail the checksum on load
 // and discard every previously-paid mapping (#563).
 func atomicWriteCacheFile(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
@@ -315,7 +318,7 @@ func atomicWriteCacheFile(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("closing temp cache file: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := replaceCacheFile(tmpName, path); err != nil {
 		return fmt.Errorf("renaming cache file into place: %w", err)
 	}
 	return nil
@@ -340,13 +343,13 @@ func (m *AITypeMapper) ClearCache() error {
 
 // ClearAICacheEntries drops every SourceAI entry from the on-disk cache
 // at the given path (#177). Used by `dmt cache clear --ai-only` after a
-// model upgrade — invalidates AI mappings without touching anything
+// model upgrade â€” invalidates AI mappings without touching anything
 // else. Removes the cache file entirely if nothing else remains; leaves
 // it alone if there were no AI entries to clear. Operates directly on
 // the file so the CLI doesn't need a live AITypeMapper (which would
 // require a provider/API key just to invalidate stale cache).
 func ClearAICacheEntries(cacheFile string) (int, error) {
-	data, err := os.ReadFile(cacheFile)
+	data, err := readCacheFile(cacheFile)
 	if os.IsNotExist(err) {
 		return 0, nil
 	}
@@ -398,7 +401,7 @@ func ClearAICacheEntries(cacheFile string) (int, error) {
 	if err != nil {
 		return cleared, fmt.Errorf("marshaling cache: %w", err)
 	}
-	// Same file, same atomicity requirement as saveCache — `dmt cache clear`
+	// Same file, same atomicity requirement as saveCache â€” `dmt cache clear`
 	// must not tear the cache (#563).
 	if err := atomicWriteCacheFile(cacheFile, rewritten, 0600); err != nil {
 		return cleared, err
@@ -443,4 +446,46 @@ func (m *AITypeMapper) ExportCache(w io.Writer) error {
 	}
 	_, err = w.Write(data)
 	return err
+}
+
+// Windows readers opened through os.ReadFile can block replacement by
+// another mapper in the same process. Keep the read and rename exclusive.
+var cacheFileMu sync.RWMutex
+
+func replaceCacheFile(tmp, path string) error {
+	if runtime.GOOS == "windows" {
+		cacheFileMu.Lock()
+		defer cacheFileMu.Unlock()
+	}
+	return retryCacheFileSharing(func() error { return os.Rename(tmp, path) })
+}
+
+// Windows can temporarily deny reads or replacement while another handle
+// holds the cache. Retry sharing violations without retrying permanent errors.
+func retryCacheFileSharing(operation func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := operation()
+		const accessDenied = syscall.Errno(5)
+		const sharingViolation = syscall.Errno(32)
+		const lockViolation = syscall.Errno(33)
+		if runtime.GOOS != "windows" || attempt == 7 ||
+			(!errors.Is(err, accessDenied) && !errors.Is(err, sharingViolation) && !errors.Is(err, lockViolation)) {
+			return err
+		}
+		time.Sleep(5 * time.Millisecond << attempt)
+	}
+}
+
+func readCacheFile(path string) ([]byte, error) {
+	if runtime.GOOS == "windows" {
+		cacheFileMu.RLock()
+		defer cacheFileMu.RUnlock()
+	}
+	var data []byte
+	err := retryCacheFileSharing(func() error {
+		var err error
+		data, err = os.ReadFile(path)
+		return err
+	})
+	return data, err
 }
