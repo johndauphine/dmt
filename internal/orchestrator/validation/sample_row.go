@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"math/big"
+	"strconv"
 	"strings"
 
 	"github.com/johndauphine/dmt/v5/internal/logging"
@@ -83,11 +85,12 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 
 	cols := allColumnNames(table)
 	pkCols := pkColumnNames(table)
+	postgresToSQLite := normalizeDriver(src.Driver) == "postgres" && normalizeDriver(tgt.Driver) == "sqlite"
 
 	var missing, mismatched, queryErrors, disappeared int
 	var findings []Finding
 	for _, pk := range pks {
-		srcDigest, srcFound, err := fetchRowDigest(ctx, src, table, cols, pkCols, pk)
+		srcDigest, srcFound, err := fetchRowDigest(ctx, src, table, cols, pkCols, pk, postgresToSQLite)
 		if err != nil {
 			queryErrors++
 			findings = append(findings, Finding{
@@ -100,7 +103,7 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		}
 		// The target stores the transfer's normalized key values, so look the
 		// row up by those rather than by the raw source representation.
-		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, src.normalize(table, pkCols, pk))
+		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, src.normalize(table, pkCols, pk), postgresToSQLite)
 		if err != nil {
 			queryErrors++
 			findings = append(findings, Finding{
@@ -236,7 +239,7 @@ func samplePKValues(ctx context.Context, ep Endpoint, table source.Table, n int)
 // row matches). Used by both source and target sides of the
 // sample-row comparison.
 func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
-	cols, pkCols []string, pkValues []any) (digest []byte, found bool, err error) {
+	cols, pkCols []string, pkValues []any, postgresToSQLite bool) (digest []byte, found bool, err error) {
 	if ep.DB == nil {
 		return nil, false, fmt.Errorf("no DB connection")
 	}
@@ -290,11 +293,54 @@ func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
 	h := sha256.New()
 	enc := CanonicalEncoder{}
 	for i := range cols {
-		if err := enc.WriteValue(h, scanVals[i]); err != nil {
+		value := scanVals[i]
+		if postgresToSQLite {
+			value = normalizePostgresSQLiteValue(table.Columns[i].DataType, value, driver == "sqlite")
+		}
+		if err := enc.WriteValue(h, value); err != nil {
 			return nil, true, fmt.Errorf("canonicalize column %s: %w", cols[i], err)
 		}
 	}
 	return h.Sum(nil), true, nil
+}
+
+type sampleDecimal string
+
+// normalizePostgresSQLiteValue gives mapped booleans and decimals a common
+// representation. SQLite reads NUMERIC affinity as INTEGER or REAL. Compare
+// decimal text exactly against the stored integer or the shortest round-trip
+// spelling of the stored float, without rounding the PostgreSQL value.
+func normalizePostgresSQLiteValue(dataType string, value any, sqlite bool) any {
+	switch strings.ToLower(dataType) {
+	case "bool", "boolean":
+		if integer, ok := value.(int64); ok && (integer == 0 || integer == 1) {
+			return integer == 1
+		}
+	case "numeric", "decimal":
+		var decimal string
+		switch v := value.(type) {
+		case string:
+			if sqlite {
+				return value
+			}
+			decimal = v
+		case []byte:
+			if sqlite {
+				return value
+			}
+			decimal = string(v)
+		case int64:
+			decimal = strconv.FormatInt(v, 10)
+		case float64:
+			decimal = strconv.FormatFloat(v, 'g', -1, 64)
+		default:
+			return value
+		}
+		if exact, ok := new(big.Rat).SetString(decimal); ok {
+			return sampleDecimal(exact.RatString())
+		}
+	}
+	return value
 }
 
 // normalize applies the endpoint's transfer value converters to vals, which
