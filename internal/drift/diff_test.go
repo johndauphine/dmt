@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/johndauphine/dmt/v5/internal/driver"
 )
 
 func TestCompareCategorizesSchemaDrift(t *testing.T) {
@@ -216,4 +218,36 @@ func changeKinds(report Report) []ChangeKind {
 		kinds[i] = change.Kind
 	}
 	return kinds
+}
+
+func TestCompareClickHouseLegacyDecimalSnapshots(t *testing.T) {
+	// Before normalization the snapshot contained the raw declaration only.
+	old, err := UnmarshalTableSnapshot(`{"name":"items","columns":[{"name":"amount","data_type":"decimal(20,4)","is_nullable":false}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		decl     string
+		nullable bool
+		want     []ChangeKind
+	}{
+		{"Decimal(20,4)", false, nil},
+		{"Decimal(24,6)", false, []ChangeKind{TypeWidened}},
+		{"Nullable(Decimal(20,4))", true, []ChangeKind{NullabilityChange}},
+		{"Decimal(18,3)", false, []ChangeKind{TypeNarrowed}},
+		{"Decimal(20,6)", false, []ChangeKind{TypeChangedLossy}},
+	} {
+		current := BuildTableSnapshots([]driver.Table{{Name: "items", Columns: []driver.Column{{Name: "amount", DataType: tc.decl, IsNullable: tc.nullable}}}})
+		if current[0].Columns[0].Precision == 0 {
+			t.Fatalf("%s: precision not captured", tc.decl)
+		}
+		report := Compare([]TableSnapshot{old}, current)
+		var got []ChangeKind
+		for _, c := range report.Changes {
+			got = append(got, c.Kind)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: changes %v, want %v", tc.decl, got, tc.want)
+		}
+	}
 }

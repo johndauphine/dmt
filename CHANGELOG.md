@@ -32,7 +32,9 @@ All notable changes to this project will be documented in this file.
   PostgreSQL, MySQL, and ClickHouse while detecting changes to stored values.
   ClickHouse decimals outside MySQL's precision or scale limits are rejected
   before target tables change. MySQL boolean upserts respect PostgreSQL
-  integer targets, and MySQL CHAR and JSON transfers preserve text in
+  integer targets, including sampling primary keys. ClickHouse decimal
+  widening and nullability changes are tracked separately in schema drift.
+  MySQL CHAR and JSON transfers preserve text in
   ClickHouse, including validation against existing FixedString columns.
 - Sample validation now compares PostgreSQL booleans and decimals with their
   SQLite integer or real values while still reporting precision loss (#748).

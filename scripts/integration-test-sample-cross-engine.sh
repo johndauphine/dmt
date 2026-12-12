@@ -181,3 +181,61 @@ for shape in 'Decimal(38,31)' 'Decimal(76,35)'; do
     ch "DROP TABLE $review_wide.items SYNC"
 done
 printf 'Unrepresentable ClickHouse decimals rejected before changing MySQL target\n'
+
+
+review_keys="${prefix}_review_keys"
+review_int="${prefix}_review_int"
+review_bool="${prefix}_review_bool"
+new_db my "$review_keys"
+new_db pg "$review_int"
+new_db pg "$review_bool"
+my "$review_keys" -e "CREATE TABLE single_key(flag BOOLEAN PRIMARY KEY, value INT);
+    INSERT INTO single_key VALUES (FALSE,10),(TRUE,11);
+    CREATE TABLE compound_key(flag BOOLEAN, id INT, value INT, PRIMARY KEY(flag,id));
+    INSERT INTO compound_key VALUES (TRUE,7,12),(FALSE,7,13)"
+pg "$review_int" 'CREATE TABLE single_key(flag SMALLINT PRIMARY KEY, value INT);
+    CREATE TABLE compound_key(flag SMALLINT, id INT, value INT, PRIMARY KEY(flag,id))'
+fixture_config my "$review_keys" pg "$review_int" upsert
+"$dmt_bin" --config "$work_dir/review.yaml" run > "$work_dir/review.log" 2>&1 || { cat "$work_dir/review.log"; exit 1; }
+[[ $(pg "$review_int" "SELECT string_agg(flag || ':' || value, ',' ORDER BY flag) FROM single_key") == '0:10,1:11' ]]
+[[ $(pg "$review_int" "SELECT string_agg(flag || ':' || id || ':' || value, ',' ORDER BY flag) FROM compound_key") == '0:7:13,1:7:12' ]]
+fixture_config my "$review_keys" pg "$review_bool" drop_recreate
+"$dmt_bin" --config "$work_dir/review.yaml" run > "$work_dir/review.log" 2>&1 || { cat "$work_dir/review.log"; exit 1; }
+[[ $(pg "$review_bool" 'SELECT count(*) FROM compound_key WHERE flag AND id=7 AND value=12') == 1 ]]
+pg "$review_bool" 'UPDATE compound_key SET value=99 WHERE flag AND id=7'
+status=0
+"$dmt_bin" --config "$work_dir/review.yaml" validate > "$work_dir/validate.log" 2>&1 || status=$?
+if [[ "$status" != 3 ]] || ! grep -Eq 'FAIL compound_key +sample_row.*1 value-mismatch' "$work_dir/validate.log"; then
+    cat "$work_dir/validate.log"; exit 1
+fi
+printf 'MySQL boolean primary keys sampled on generated PostgreSQL BOOLEAN and existing SMALLINT targets\n'
+
+evolve_ch="${prefix}_evolve_ch"
+evolve_my="${prefix}_evolve_my"
+new_db ch "$evolve_ch"
+new_db my "$evolve_my"
+ch "CREATE TABLE $evolve_ch.items(id Int32, amount Decimal(20,4)) ENGINE=MergeTree ORDER BY id"
+ch "INSERT INTO $evolve_ch.items VALUES (1,9007199254740993.1250)"
+fixture_config ch "$evolve_ch" my "$evolve_my" drop_recreate
+printf '  schema_contract: {data_type: evolve}\n' >> "$work_dir/review.yaml"
+evolve_run() {
+    "$dmt_bin" --config "$work_dir/review.yaml" run > "$work_dir/review.log" 2>&1 || { cat "$work_dir/review.log"; exit 1; }
+}
+evolve_run
+fixture_config ch "$evolve_ch" my "$evolve_my" upsert
+printf '  schema_contract: {data_type: evolve}\n' >> "$work_dir/review.yaml"
+ch "ALTER TABLE $evolve_ch.items MODIFY COLUMN amount Decimal(24,6) SETTINGS mutations_sync=2"
+ch "INSERT INTO $evolve_ch.items VALUES (2,9007199254740993.125001)"
+evolve_run
+[[ $(my "$evolve_my" -e "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$evolve_my' AND TABLE_NAME='items' AND COLUMN_NAME='amount'") == 'decimal(24,6)' ]]
+ch "ALTER TABLE $evolve_ch.items MODIFY COLUMN amount Nullable(Decimal(24,6)) SETTINGS mutations_sync=2"
+ch "INSERT INTO $evolve_ch.items VALUES (3,NULL)"
+evolve_run
+[[ $(my "$evolve_my" -e 'SELECT COUNT(*) FROM items WHERE (id=2 AND amount=9007199254740993.125001) OR (id=3 AND amount IS NULL)') == 2 ]]
+ch "ALTER TABLE $evolve_ch.items MODIFY COLUMN amount Nullable(Decimal(24,7)) SETTINGS mutations_sync=2"
+if "$dmt_bin" --config "$work_dir/review.yaml" run > "$work_dir/review.log" 2>&1 ||
+    ! grep -q 'type_changed_lossy' "$work_dir/review.log"; then
+    cat "$work_dir/review.log"; exit 1
+fi
+[[ $(my "$evolve_my" -e "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$evolve_my' AND TABLE_NAME='items' AND COLUMN_NAME='amount'") == 'decimal(24,6)' ]]
+printf 'ClickHouse -> MySQL: DMT evolved widening and nullability, and blocked a lossy shape change\n'

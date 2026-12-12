@@ -3,7 +3,25 @@ package drift
 import (
 	"fmt"
 	"strings"
+
+	"github.com/johndauphine/smt/schema/canonical"
 )
+
+// Older ClickHouse snapshots stored the complete declaration but left the
+// precision and scale fields empty. Normalize both old and new shapes while
+// retaining the independently captured nullability flag.
+func normalizeDecimalDeclaration(column ColumnSnapshot) ColumnSnapshot {
+	if !strings.Contains(column.DataType, "(") {
+		return column
+	}
+	ct := canonical.ToCanonical(column.DataType, canonical.TypeMeta{}, "clickhouse")
+	if ct.Kind == canonical.Decimal && ct.Precision > 0 {
+		column.DataType = "numeric"
+		column.Precision = ct.Precision
+		column.Scale = ct.Scale
+	}
+	return column
+}
 
 func sameType(previous, current ColumnSnapshot) bool {
 	return canonicalType(previous.DataType) == canonicalType(current.DataType) &&

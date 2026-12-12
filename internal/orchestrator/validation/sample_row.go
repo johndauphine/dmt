@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/johndauphine/dmt/v5/internal/driver"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -93,6 +94,11 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		return PassResult{Pass: s.Name(), Status: "fail", ExecutionError: true, Detail: fmt.Sprintf("reading target column types: %v", err)}
 	}
 
+	integerKeys, err := postgresIntegerSampleKeys(ctx, src, tgt, table, pkCols)
+	if err != nil {
+		return PassResult{Pass: s.Name(), Status: "fail", ExecutionError: true, Detail: fmt.Sprintf("reading target key types: %v", err)}
+	}
+
 	var missing, mismatched, queryErrors, disappeared int
 	var findings []Finding
 	for _, pk := range pks {
@@ -109,7 +115,8 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		}
 		// The target stores the transfer's normalized key values, so look the
 		// row up by those rather than by the raw source representation.
-		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, src.normalize(table, pkCols, pk), normalize)
+		targetKeys := sampleTargetKeyValues(src.normalize(table, pkCols, pk), integerKeys)
+		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, targetKeys, normalize)
 		if err != nil {
 			queryErrors++
 			findings = append(findings, Finding{
@@ -238,6 +245,67 @@ func samplePKValues(ctx context.Context, ep Endpoint, table source.Table, n int)
 		out = append(out, vals)
 	}
 	return out, rows.Err()
+}
+
+// PostgreSQL infers a lookup parameter's type from the actual target key.
+// MySQL TINYINT(1) may map to BOOLEAN or land in an existing integer key.
+func postgresIntegerSampleKeys(ctx context.Context, src, tgt Endpoint, table source.Table, pkCols []string) ([]int, error) {
+	if normalizeDriver(src.Driver) != "mysql" || normalizeDriver(tgt.Driver) != "postgres" {
+		return nil, nil
+	}
+	var candidates []int
+	for i, name := range pkCols {
+		for _, col := range table.Columns {
+			if col.Name == name && driver.ValueConversionType("mysql", col) == "tinyint(1)" {
+				candidates = append(candidates, i)
+				break
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	if tgt.DB == nil {
+		return nil, fmt.Errorf("no PostgreSQL target connection")
+	}
+	selected := make([]string, len(candidates))
+	for i, index := range candidates {
+		selected[i] = tgt.quoteCol(pkCols[index])
+	}
+	rows, err := tgt.DB.QueryContext(ctx, fmt.Sprintf("SELECT %s FROM %s LIMIT 0",
+		strings.Join(selected, ", "), tgt.qualifyTable(table.Name)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, err
+	}
+	var integerKeys []int
+	for i, typ := range types {
+		switch strings.ToLower(typ.DatabaseTypeName()) {
+		case "int2", "int4", "int8", "smallint", "integer", "bigint":
+			integerKeys = append(integerKeys, candidates[i])
+		}
+	}
+	return integerKeys, nil
+}
+
+func sampleTargetKeyValues(keys []any, integerKeys []int) []any {
+	if len(integerKeys) == 0 {
+		return keys
+	}
+	out := slices.Clone(keys)
+	for _, index := range integerKeys {
+		if flag, ok := keys[index].(bool); ok {
+			out[index] = int64(0)
+			if flag {
+				out[index] = int64(1)
+			}
+		}
+	}
+	return out
 }
 
 // fetchRowDigest pulls one row by PK from the endpoint and returns

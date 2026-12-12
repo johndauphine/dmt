@@ -136,3 +136,11 @@ func TestCrossEngineSampleDigests(t *testing.T) {
 		})
 	}
 }
+
+func TestSampleTargetKeyValuesForMixedPostgresKey(t *testing.T) {
+	keys := []any{true, int64(42), false, int64(2)}
+	got := sampleTargetKeyValues(keys, []int{0, 3})
+	if got[0] != int64(1) || got[1] != int64(42) || got[2] != false || got[3] != int64(2) || keys[0] != true {
+		t.Fatalf("unexpected adapted keys %v, input %v", got, keys)
+	}
+}

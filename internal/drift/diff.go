@@ -157,7 +157,7 @@ func snapshotsByTable(snapshots []TableSnapshot) map[string]TableSnapshot {
 func (s TableSnapshot) columnMap() map[string]ColumnSnapshot {
 	out := make(map[string]ColumnSnapshot, len(s.Columns))
 	for _, column := range s.Columns {
-		out[column.Name] = column
+		out[column.Name] = normalizeDecimalDeclaration(column)
 	}
 	return out
 }
