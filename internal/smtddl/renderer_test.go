@@ -340,3 +340,22 @@ func TestRenderEvolutionProjectsMySQLTemporalPrecision(t *testing.T) {
 		})
 	}
 }
+
+func TestClickHouseDecimalCreateForMySQL(t *testing.T) {
+	ddl, err := RenderCreateTable(Request{
+		SourceDialect: "clickhouse", TargetDialect: "mysql", TargetSchema: "target",
+		Table: Table{Name: "items", PrimaryKey: []string{"id"}, Columns: []Column{
+			{Name: "id", DataType: "Int32"},
+			{Name: "amount", DataType: "Nullable(Decimal(20, 4))", IsNullable: true},
+			{Name: "other", DataType: "Int64"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"amount", "DECIMAL(20,4)", "other", "PRIMARY KEY"} {
+		if !strings.Contains(strings.ReplaceAll(ddl, ", ", ","), want) {
+			t.Errorf("DDL missing %q: %s", want, ddl)
+		}
+	}
+}

@@ -331,7 +331,7 @@ func transferValueConverters(sourceType, targetType string) func(source.Table, [
 	return func(table source.Table, cols []string) []func(any) any {
 		typeOf := make(map[string]string, len(table.Columns))
 		for _, c := range table.Columns {
-			typeOf[c.Name] = strings.ToLower(c.DataType)
+			typeOf[c.Name] = driver.ValueConversionType(sourceType, c)
 		}
 		colTypes := make([]string, len(cols))
 		for i, c := range cols {

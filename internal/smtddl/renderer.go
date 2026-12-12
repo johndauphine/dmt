@@ -122,6 +122,10 @@ func PlanCreate(req Request) (schema.Plan, error) {
 		return schema.Plan{}, err
 	}
 
+	repairs, err := mysqlClickHouseDecimalColumns(req, renderer, columns)
+	if err != nil {
+		return schema.Plan{}, err
+	}
 	plan, err := renderer.PlanCreate([]schema.Table{{
 		Name:       req.Table.Name,
 		Columns:    columns,
@@ -130,7 +134,65 @@ func PlanCreate(req Request) (schema.Plan, error) {
 	if err != nil {
 		return schema.Plan{}, fmt.Errorf("plan CREATE TABLE: %w", err)
 	}
+	for i := range plan.Statements {
+		if plan.Statements[i].Kind != schema.StatementCreateTable {
+			continue
+		}
+		for _, repair := range repairs {
+			lines := strings.Split(plan.Statements[i].SQL, "\n")
+			found := 0
+			for j, line := range lines {
+				definition := strings.TrimSpace(strings.TrimSuffix(line, ","))
+				if definition == repair[0] {
+					lines[j] = strings.Replace(line, repair[0], repair[1], 1)
+					found++
+				}
+			}
+			if found != 1 {
+				return schema.Plan{}, fmt.Errorf("expected one SMT column definition for %s, found %d", repair[0], found)
+			}
+			plan.Statements[i].SQL = strings.Join(lines, "\n")
+		}
+	}
 	return plan, nil
+}
+
+// SMT v1.4 strips type parameters in its MySQL table renderer before mapping
+// ClickHouse source types. Render the decimal definitions through SMT's native
+// MySQL column renderer and substitute those complete definitions into the
+// CREATE statement. Other columns, constraints, and the table stay on the
+// original dialect path. Remove this adapter once SMT retains the parameters.
+func mysqlClickHouseDecimalColumns(req Request, renderer schema.Renderer, columns []schema.Column) ([][2]string, error) {
+	if req.SourceDialect != "clickhouse" || req.TargetDialect != "mysql" {
+		return nil, nil
+	}
+	var repairs [][2]string
+	for i, column := range columns {
+		ct := canonical.ToCanonical(column.DataType, column.TypeMeta(), "clickhouse")
+		if ct.Kind != canonical.Decimal {
+			continue
+		}
+		placeholder := column
+		placeholder.DataType = "Int64"
+		before, err := renderer.CreateColumn(placeholder)
+		if err != nil {
+			return nil, err
+		}
+		mysqlReq := req
+		mysqlReq.SourceDialect = "mysql"
+		mysqlRenderer, err := newRenderer(mysqlReq)
+		if err != nil {
+			return nil, err
+		}
+		column.DataType, column.Precision, column.Scale = "decimal", ct.Precision, ct.Scale
+		after, err := mysqlRenderer.CreateColumn(column)
+		if err != nil {
+			return nil, err
+		}
+		columns[i] = placeholder
+		repairs = append(repairs, [2]string{before.SQL, after.SQL})
+	}
+	return repairs, nil
 }
 
 // RenderIndex returns SMT's standalone index SQL unchanged. It is intentionally

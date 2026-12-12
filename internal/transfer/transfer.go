@@ -3,7 +3,6 @@ package transfer
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/johndauphine/dmt/v5/internal/config"
 	"github.com/johndauphine/dmt/v5/internal/driver"
@@ -222,7 +221,7 @@ func Execute(
 		} else {
 			targetCols[i] = c.Name // Preserve original case for MSSQL
 		}
-		colTypes[i] = strings.ToLower(c.DataType)
+		colTypes[i] = driver.ValueConversionType(srcPool.DBType(), c)
 		colSRIDs[i] = c.SRID // SRID from source schema (0 = unset)
 	}
 
