@@ -43,3 +43,17 @@ func TestMySQLCrossEngineWriteValues(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresUpsertBooleanIntegerBinding(t *testing.T) {
+	rows := [][]any{{true, false, int64(7)}, {false, true, nil}}
+	src := pgCopyUpsertRows(rows, []int{0})
+	for i, want := range []int64{1, 0} {
+		if !src.Next() {
+			t.Fatal("missing row")
+		}
+		row, err := src.Values()
+		if err != nil || row[0] != want || row[1] != rows[i][1] || row[2] != rows[i][2] || rows[i][0] != (i == 0) {
+			t.Fatalf("row %d = %v, err=%v, input=%v", i, row, err, rows[i])
+		}
+	}
+}

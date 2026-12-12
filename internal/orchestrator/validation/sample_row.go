@@ -1,11 +1,13 @@
 package validation
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"github.com/johndauphine/dmt/v5/internal/driver"
 	"math/big"
 	"strconv"
 	"strings"
@@ -86,7 +88,10 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 
 	cols := allColumnNames(table)
 	pkCols := pkColumnNames(table)
-	normalize := sampleValueNormalizer(normalizeDriver(src.Driver), normalizeDriver(tgt.Driver))
+	normalize, err := sampleTableNormalizer(ctx, src, tgt, table)
+	if err != nil {
+		return PassResult{Pass: s.Name(), Status: "fail", ExecutionError: true, Detail: fmt.Sprintf("reading target column types: %v", err)}
+	}
 
 	var missing, mismatched, queryErrors, disappeared int
 	var findings []Finding
@@ -240,7 +245,7 @@ func samplePKValues(ctx context.Context, ep Endpoint, table source.Table, n int)
 // row matches). Used by both source and target sides of the
 // sample-row comparison.
 func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
-	cols, pkCols []string, pkValues []any, normalize func(source.Column, any, string) any) (digest []byte, found bool, err error) {
+	cols, pkCols []string, pkValues []any, normalize sampleNormalizer) (digest []byte, found bool, err error) {
 	if ep.DB == nil {
 		return nil, false, fmt.Errorf("no DB connection")
 	}
@@ -305,14 +310,91 @@ func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
 	return h.Sum(nil), true, nil
 }
 
+type sampleNormalizer func(source.Column, any, string) any
+
+func sampleTableNormalizer(ctx context.Context, src, tgt Endpoint, table source.Table) (sampleNormalizer, error) {
+	sourceDriver, targetDriver := normalizeDriver(src.Driver), normalizeDriver(tgt.Driver)
+	normalize := sampleValueNormalizer(sourceDriver, targetDriver)
+	if sourceDriver != "mysql" || targetDriver != "clickhouse" {
+		return normalize, nil
+	}
+	widths, err := clickHouseCharWidths(ctx, tgt, table)
+	if err != nil || len(widths) == 0 {
+		return normalize, err
+	}
+	return func(col source.Column, value any, endpoint string) any {
+		width := widths[col.Name]
+		if width == 0 {
+			return normalize(col, value, endpoint)
+		}
+		var data []byte
+		switch v := value.(type) {
+		case string:
+			data = []byte(v)
+		case []byte:
+			data = v
+		default:
+			return value
+		}
+		if endpoint == "mysql" && len(data) < width {
+			data = append(bytes.Clone(data), make([]byte, width-len(data))...)
+		}
+		return data
+	}, nil
+}
+
+func clickHouseCharWidths(ctx context.Context, tgt Endpoint, table source.Table) (map[string]int, error) {
+	chars := make(map[string]string)
+	for _, col := range table.Columns {
+		if strings.EqualFold(col.DataType, "char") {
+			chars[tgt.resolve(col.Name)] = col.Name
+		}
+	}
+	if len(chars) == 0 {
+		return nil, nil
+	}
+	if tgt.DB == nil {
+		return nil, fmt.Errorf("no ClickHouse target connection")
+	}
+	rows, err := tgt.DB.QueryContext(ctx, "SELECT name, type FROM system.columns WHERE database = if(? = '', currentDatabase(), ?) AND table = ?",
+		tgt.Schema, tgt.Schema, tgt.resolve(table.Name))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	widths := make(map[string]int)
+	for rows.Next() {
+		var name, decl string
+		if err := rows.Scan(&name, &decl); err != nil {
+			return nil, err
+		}
+		if sourceName, ok := chars[name]; ok {
+			ct := typemap.ToCanonical(typemap.ColumnInfo{UDTName: decl}, "clickhouse")
+			if ct.Kind == typemap.KindChar && ct.Length != nil {
+				widths[sourceName] = *ct.Length
+			}
+		}
+	}
+	return widths, rows.Err()
+}
+
 // sampleValueNormalizer compares mapped values whose drivers scan them
 // differently. It is limited to known engine pairs and column types rather
 // than treating equal-looking values of unrelated types as equivalent.
-func sampleValueNormalizer(src, tgt string) func(source.Column, any, string) any {
+func sampleValueNormalizer(src, tgt string) sampleNormalizer {
 	switch {
 	case src == "postgres" && tgt == "sqlite":
 		return func(column source.Column, value any, endpoint string) any {
 			return normalizePostgresSQLiteValue(column.DataType, value, endpoint == "sqlite")
+		}
+	case src == "mysql" && tgt == "postgres":
+		return func(column source.Column, value any, endpoint string) any {
+			if endpoint == "postgres" && driver.ValueConversionType(src, column) == "tinyint(1)" {
+				if n, ok := value.(int64); ok && (n == 0 || n == 1) {
+					return n == 1
+				}
+			}
+			return value
 		}
 	case src == "postgres" && tgt == "mysql":
 		return func(column source.Column, value any, endpoint string) any {

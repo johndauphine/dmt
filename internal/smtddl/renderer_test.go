@@ -1,7 +1,10 @@
 package smtddl
 
 import (
+	"database/sql"
 	"errors"
+	_ "github.com/go-sql-driver/mysql"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -357,5 +360,105 @@ func TestClickHouseDecimalCreateForMySQL(t *testing.T) {
 		if !strings.Contains(strings.ReplaceAll(ddl, ", ", ","), want) {
 			t.Errorf("DDL missing %q: %s", want, ddl)
 		}
+	}
+}
+
+func TestClickHouseMySQLDecimalShapeAndEvolution(t *testing.T) {
+	req := Request{SourceDialect: "clickhouse", TargetDialect: "mysql", Table: Table{Name: "items"}}
+	for _, tc := range []struct{ decl, want string }{
+		{"Nullable(Decimal(20,4))", "decimal(20,4)"},
+		{"Decimal(65,30)", "decimal(65,30)"},
+		{"Decimal(38,31)", ""},
+		{"Decimal(76,35)", ""},
+	} {
+		t.Run(tc.decl, func(t *testing.T) {
+			col := Column{Name: "quoted`\nname", DataType: tc.decl, IsNullable: true}
+			req.Table.Columns = []Column{col}
+			check := func(sql string, err error) {
+				t.Helper()
+				if tc.want == "" {
+					if err == nil || !strings.Contains(err.Error(), "losslessly") {
+						t.Fatalf("expected precision rejection, got SQL=%q err=%v", sql, err)
+					}
+				} else if err != nil || !strings.Contains(strings.ToLower(strings.ReplaceAll(sql, ", ", ",")), tc.want) {
+					t.Fatalf("want %s, got SQL=%q err=%v", tc.want, sql, err)
+				}
+			}
+			check(RenderCreateTable(req))
+			for _, alter := range []func(Request, Column) (Batch, error){RenderAddColumn, RenderAlterColumnType, RenderAlterColumnNullability} {
+				batch, err := alter(req, col)
+				var sql strings.Builder
+				for _, statement := range batch.Statements {
+					sql.WriteString(statement.SQL)
+				}
+				check(sql.String(), err)
+			}
+		})
+	}
+}
+
+func TestMySQLCharCreatesClickHouseString(t *testing.T) {
+	req := Request{SourceDialect: "mysql", TargetDialect: "clickhouse", Table: Table{
+		Name: "items", PrimaryKey: []string{"id"}, Columns: []Column{
+			{Name: "id", DataType: "int"},
+			{Name: "label", DataType: "char", FullDataType: "char(4)", MaxLength: 4, IsNullable: true},
+		},
+	}}
+	ddl, err := RenderCreateTable(req)
+	if err != nil || !strings.Contains(ddl, "Nullable(String)") || strings.Contains(ddl, "FixedString") {
+		t.Fatalf("unexpected DDL %q: %v", ddl, err)
+	}
+}
+
+// TestClickHouseMySQLDecimalEvolutionLive runs only against an explicitly
+// selected disposable MySQL database supplied by the fixture runner.
+func TestClickHouseMySQLDecimalEvolutionLive(t *testing.T) {
+	dsn := os.Getenv("DMT_TEST_MYSQL_EVOLUTION_DSN")
+	if dsn == "" {
+		t.Skip("requires a disposable MySQL database")
+	}
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	req := Request{SourceDialect: "clickhouse", TargetDialect: "mysql", Table: Table{Name: "decimal_evolution", Columns: []Column{{Name: "id", DataType: "Int32"}}}}
+	run := func(query string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	ddl, err := RenderCreateTable(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(ddl)
+	defer db.Exec("DROP TABLE decimal_evolution")
+	col := Column{Name: "amount", DataType: "Nullable(Decimal(20,4))", IsNullable: true}
+	batch, err := RenderAddColumn(req, col)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range batch.Statements {
+		run(stmt.SQL)
+	}
+	run("INSERT INTO decimal_evolution VALUES (1,9007199254740993.1250),(2,NULL)")
+	col.DataType = "Nullable(Decimal(24,6))"
+	batch, err = RenderAlterColumnType(req, col)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range batch.Statements {
+		run(stmt.SQL)
+	}
+	var typ, nullable string
+	if err := db.QueryRowContext(ctx, "SELECT COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='decimal_evolution' AND COLUMN_NAME='amount'").Scan(&typ, &nullable); err != nil || typ != "decimal(24,6)" || nullable != "YES" {
+		t.Fatalf("unexpected target shape: %q nullable=%q err=%v", typ, nullable, err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM decimal_evolution WHERE (id=1 AND amount=9007199254740993.1250) OR (id=2 AND amount IS NULL)").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("expected both values to survive, got count=%d err=%v", count, err)
 	}
 }

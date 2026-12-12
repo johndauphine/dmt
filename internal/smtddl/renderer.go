@@ -140,19 +140,18 @@ func PlanCreate(req Request) (schema.Plan, error) {
 			continue
 		}
 		for _, repair := range repairs {
-			lines := strings.Split(plan.Statements[i].SQL, "\n")
-			found := 0
-			for j, line := range lines {
-				definition := strings.TrimSpace(strings.TrimSuffix(line, ","))
-				if definition == repair[0] {
-					lines[j] = strings.Replace(line, repair[0], repair[1], 1)
-					found++
-				}
+			// Match the complete SMT definition, including any newline in
+			// a quoted identifier. Refuse ambiguous matches.
+			sql := plan.Statements[i].SQL
+			before := "\n    " + repair.before
+			if strings.Count(sql, before+",\n")+strings.Count(sql, before+"\n)") != 1 {
+				return schema.Plan{}, fmt.Errorf("expected one SMT column definition for %s", repair.before)
 			}
-			if found != 1 {
-				return schema.Plan{}, fmt.Errorf("expected one SMT column definition for %s, found %d", repair[0], found)
+			for _, suffix := range []string{",\n", "\n)"} {
+				sql = strings.Replace(sql, before+suffix, "\n    "+repair.after.SQL+suffix, 1)
 			}
-			plan.Statements[i].SQL = strings.Join(lines, "\n")
+			plan.Statements[i].SQL = sql
+			plan.Statements[i].Warnings = append(plan.Statements[i].Warnings, repair.after.Warnings...)
 		}
 	}
 	return plan, nil
@@ -163,14 +162,47 @@ func PlanCreate(req Request) (schema.Plan, error) {
 // MySQL column renderer and substitute those complete definitions into the
 // CREATE statement. Other columns, constraints, and the table stay on the
 // original dialect path. Remove this adapter once SMT retains the parameters.
-func mysqlClickHouseDecimalColumns(req Request, renderer schema.Renderer, columns []schema.Column) ([][2]string, error) {
+type mysqlDecimalRepair struct {
+	before string
+	after  schema.Result
+}
+
+// ValidateClickHouseMySQLDecimal rejects shapes MySQL would otherwise narrow.
+func ValidateClickHouseMySQLDecimal(dataType string) error {
+	ct := canonical.ToCanonical(dataType, canonical.TypeMeta{}, "clickhouse")
+	if ct.Kind == canonical.Decimal && (ct.Precision > 65 || ct.Scale > 30) {
+		return fmt.Errorf("ClickHouse %s cannot be represented losslessly in MySQL DECIMAL (maximum precision 65, scale 30)", dataType)
+	}
+	return nil
+}
+
+func mysqlClickHouseDecimalColumn(req Request, column schema.Column) (Request, schema.Column, bool, error) {
+	if req.SourceDialect != "clickhouse" || req.TargetDialect != "mysql" {
+		return req, column, false, nil
+	}
+	ct := canonical.ToCanonical(column.DataType, column.TypeMeta(), "clickhouse")
+	if ct.Kind != canonical.Decimal {
+		return req, column, false, nil
+	}
+	if err := ValidateClickHouseMySQLDecimal(column.DataType); err != nil {
+		return req, column, false, fmt.Errorf("column %q: %w", column.Name, err)
+	}
+	req.SourceDialect = "mysql"
+	column.DataType, column.Precision, column.Scale = "decimal", ct.Precision, ct.Scale
+	return req, column, true, nil
+}
+
+func mysqlClickHouseDecimalColumns(req Request, renderer schema.Renderer, columns []schema.Column) ([]mysqlDecimalRepair, error) {
 	if req.SourceDialect != "clickhouse" || req.TargetDialect != "mysql" {
 		return nil, nil
 	}
-	var repairs [][2]string
+	var repairs []mysqlDecimalRepair
 	for i, column := range columns {
-		ct := canonical.ToCanonical(column.DataType, column.TypeMeta(), "clickhouse")
-		if ct.Kind != canonical.Decimal {
+		mysqlReq, decimal, ok, err := mysqlClickHouseDecimalColumn(req, column)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			continue
 		}
 		placeholder := column
@@ -179,19 +211,16 @@ func mysqlClickHouseDecimalColumns(req Request, renderer schema.Renderer, column
 		if err != nil {
 			return nil, err
 		}
-		mysqlReq := req
-		mysqlReq.SourceDialect = "mysql"
 		mysqlRenderer, err := newRenderer(mysqlReq)
 		if err != nil {
 			return nil, err
 		}
-		column.DataType, column.Precision, column.Scale = "decimal", ct.Precision, ct.Scale
-		after, err := mysqlRenderer.CreateColumn(column)
+		after, err := mysqlRenderer.CreateColumn(decimal)
 		if err != nil {
 			return nil, err
 		}
 		columns[i] = placeholder
-		repairs = append(repairs, [2]string{before.SQL, after.SQL})
+		repairs = append(repairs, mysqlDecimalRepair{before.SQL, after})
 	}
 	return repairs, nil
 }
@@ -303,6 +332,17 @@ func RenderAddColumn(req Request, column Column) (schema.Batch, error) {
 	if err != nil {
 		return schema.Batch{}, err
 	}
+	mysqlReq, adaptedColumn, adapted, err := mysqlClickHouseDecimalColumn(req, schemaColumn)
+	if err != nil {
+		return schema.Batch{}, err
+	}
+	if adapted {
+		renderer, err = newRenderer(mysqlReq)
+		if err != nil {
+			return schema.Batch{}, err
+		}
+		schemaColumn = adaptedColumn
+	}
 	batch, err := renderer.AddColumn(table, schemaColumn)
 	if err != nil {
 		return schema.Batch{}, fmt.Errorf("render add column with SMT: %w", err)
@@ -322,6 +362,17 @@ func RenderAlterColumnNullability(req Request, column Column) (schema.Batch, err
 	if err != nil {
 		return schema.Batch{}, err
 	}
+	mysqlReq, adaptedColumn, adapted, err := mysqlClickHouseDecimalColumn(req, schemaColumn)
+	if err != nil {
+		return schema.Batch{}, err
+	}
+	if adapted {
+		renderer, err = newRenderer(mysqlReq)
+		if err != nil {
+			return schema.Batch{}, err
+		}
+		schemaColumn = adaptedColumn
+	}
 	batch, err := renderer.AlterColumnNullability(schema.TableRef{Name: req.Table.Name}, schemaColumn)
 	if err != nil {
 		return schema.Batch{}, fmt.Errorf("render column nullability with SMT: %w", err)
@@ -339,6 +390,17 @@ func RenderAlterColumnType(req Request, column Column) (schema.Batch, error) {
 	schemaColumn, err := schemaColumn(req, renderer, "alter-column-type", column, false)
 	if err != nil {
 		return schema.Batch{}, err
+	}
+	mysqlReq, adaptedColumn, adapted, err := mysqlClickHouseDecimalColumn(req, schemaColumn)
+	if err != nil {
+		return schema.Batch{}, err
+	}
+	if adapted {
+		renderer, err = newRenderer(mysqlReq)
+		if err != nil {
+			return schema.Batch{}, err
+		}
+		schemaColumn = adaptedColumn
 	}
 	batch, err := renderer.AlterColumnType(schema.TableRef{Name: req.Table.Name}, schemaColumn)
 	if err != nil {
@@ -418,6 +480,11 @@ func schemaColumns(req Request, renderer schema.Renderer, artifact string, rejec
 
 func schemaColumn(req Request, renderer schema.Renderer, artifact string, column Column, rejectRaw bool) (schema.Column, error) {
 	column = projectMySQLFullDataType(req.SourceDialect, column)
+	// MySQL CHAR counts characters, while ClickHouse FixedString counts bytes.
+	if req.SourceDialect == "mysql" && req.TargetDialect == "clickhouse" && strings.EqualFold(column.DataType, "char") {
+		column.DataType = "text"
+		column.MaxLength = 0
+	}
 	ct := canonical.ToCanonical(column.DataType, canonical.TypeMeta{
 		MaxLength:         column.MaxLength,
 		Precision:         column.Precision,

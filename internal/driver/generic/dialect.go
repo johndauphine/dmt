@@ -386,7 +386,7 @@ func (d *Dialect) ValueConverters(colTypes []string, targetDBType string) []func
 	if targetDBType == "clickhouse" {
 		for i, typ := range colTypes {
 			switch typ {
-			case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set", "decimal", "numeric":
+			case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set", "json", "decimal", "numeric":
 				// The SQL driver binds []byte as an Array for ClickHouse.
 				// Bind text and exact decimal bytes as strings instead.
 				converters[i] = mysqlBytesAsString

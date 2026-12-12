@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/johndauphine/dmt/v5/internal/driver"
@@ -336,6 +338,25 @@ func pgCopyStagingUpsert(ctx context.Context, env bulkEnv, opts driver.UpsertBat
 			return fmt.Errorf("creating staging table: %w", err)
 		}
 
+		var integerFlags []int
+		if env.sourceType == "mysql" && slices.Contains(opts.ColumnTypes, "tinyint(1)") {
+			// LIKE preserves the existing target's real types. Bind mapped
+			// booleans as integers only when COPY expects an integer.
+			desc, err := tx.Prepare(ctx, "", fmt.Sprintf("SELECT %s FROM %s LIMIT 0",
+				env.dialect.ColumnList(opts.Columns), env.dialect.QuoteIdentifier(stagingTable)))
+			if err != nil {
+				return fmt.Errorf("describing PostgreSQL staging columns: %w", err)
+			}
+			for i, field := range desc.Fields {
+				if i < len(opts.ColumnTypes) && opts.ColumnTypes[i] == "tinyint(1)" {
+					switch field.DataTypeOID {
+					case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID:
+						integerFlags = append(integerFlags, i)
+					}
+				}
+			}
+		}
+
 		batchSize := pgCopyBatchSize(opts.Rows, pgCopyBudget(env.pgState, conn))
 		for start := 0; start < len(opts.Rows); start += batchSize {
 			end := start + batchSize
@@ -344,7 +365,7 @@ func pgCopyStagingUpsert(ctx context.Context, env bulkEnv, opts driver.UpsertBat
 			}
 			subBatch := opts.Rows[start:end]
 			copyCtx, cancel := context.WithTimeout(ctx, pgCopyTimeout(subBatch))
-			_, err = tx.CopyFrom(copyCtx, pgx.Identifier{stagingTable}, opts.Columns, pgx.CopyFromRows(subBatch))
+			_, err = tx.CopyFrom(copyCtx, pgx.Identifier{stagingTable}, opts.Columns, pgCopyUpsertRows(subBatch, integerFlags))
 			cancel()
 			if err != nil {
 				return fmt.Errorf("copying to staging [%d:%d]: %w", start, end, err)
@@ -355,6 +376,24 @@ func pgCopyStagingUpsert(ctx context.Context, env bulkEnv, opts driver.UpsertBat
 			return fmt.Errorf("upserting: %w", err)
 		}
 		return tx.Commit(ctx)
+	})
+}
+
+func pgCopyUpsertRows(rows [][]any, integerFlags []int) pgx.CopyFromSource {
+	if len(integerFlags) == 0 {
+		return pgx.CopyFromRows(rows)
+	}
+	return pgx.CopyFromSlice(len(rows), func(i int) ([]any, error) {
+		row := slices.Clone(rows[i])
+		for _, column := range integerFlags {
+			if flag, ok := row[column].(bool); ok {
+				row[column] = int64(0)
+				if flag {
+					row[column] = int64(1)
+				}
+			}
+		}
+		return row, nil
 	})
 }
 
