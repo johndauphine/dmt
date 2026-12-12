@@ -31,13 +31,14 @@ type CanonicalEncoder struct{}
 // Tag bytes are intentionally printable ASCII so a hex dump of the
 // hash input is somewhat readable during debugging.
 const (
-	tagNull   byte = 'N'
-	tagBool   byte = 'B'
-	tagInt    byte = 'I'
-	tagFloat  byte = 'F'
-	tagString byte = 'S'
-	tagBytes  byte = 'X'
-	tagTime   byte = 'T'
+	tagNull    byte = 'N'
+	tagBool    byte = 'B'
+	tagInt     byte = 'I'
+	tagFloat   byte = 'F'
+	tagString  byte = 'S'
+	tagBytes   byte = 'X'
+	tagTime    byte = 'T'
+	tagDecimal byte = 'D'
 )
 
 // WriteValue appends the canonical encoding of v to h.
@@ -83,6 +84,8 @@ func (CanonicalEncoder) WriteValue(h hash.Hash, v any) error {
 		writeTaggedFloat(h, float64(x))
 	case float64:
 		writeTaggedFloat(h, x)
+	case sampleDecimal:
+		writeTagged(h, tagDecimal, []byte(x))
 	case string:
 		if !utf8.ValidString(x) {
 			return fmt.Errorf("string value is not valid UTF-8 (len=%d): %q", len(x), truncateForError(x, 32))

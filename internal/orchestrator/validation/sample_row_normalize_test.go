@@ -67,3 +67,31 @@ func TestSampleRowAppliesTransferValueConverters(t *testing.T) {
 		t.Fatalf("normalized GUID should match the transferred UUID text; got %+v", got)
 	}
 }
+
+func TestNormalizePostgresSQLiteValue(t *testing.T) {
+	for _, tc := range []struct {
+		name, dataType string
+		source, target any
+		match          bool
+	}{
+		{"true", "bool", true, int64(1), true},
+		{"false", "boolean", false, int64(0), true},
+		{"changed flag", "boolean", true, int64(0), false},
+		{"invalid flag", "boolean", true, int64(2), false},
+		{"decimal real", "numeric", "12.34", float64(12.34), true},
+		{"decimal integer", "decimal", []byte("12.00"), int64(12), true},
+		{"changed decimal", "numeric", "12.34", float64(12.35), false},
+		{"lost precision", "numeric", "12.3400000000000001", float64(12.34), false},
+		{"large integer", "numeric", "9007199254740993", int64(9007199254740993), true},
+		{"text that looks like the expected rational", "numeric", "12.34", "617/50", false},
+		{"rounded integer", "numeric", "9007199254740993", float64(9007199254740992), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := normalizePostgresSQLiteValue(tc.dataType, tc.source, false)
+			tgt := normalizePostgresSQLiteValue(tc.dataType, tc.target, true)
+			if (src == tgt) != tc.match {
+				t.Fatalf("normalized %v and %v, want match=%v", src, tgt, tc.match)
+			}
+		})
+	}
+}
