@@ -372,7 +372,23 @@ func (d *Dialect) ValidDateTypes() map[string]bool {
 // ValueConverters is strategy-selected (#477/#478); the only phase-1
 // strategy is the shared default normalization table.
 func (d *Dialect) ValueConverters(colTypes []string, targetDBType string) []func(any) any {
-	return driver.DefaultValueConverters(colTypes)
+	converters := driver.DefaultValueConverters(colTypes)
+	if d.cat.Name == "mysql" && targetDBType == "postgres" {
+		for i, typ := range colTypes {
+			switch typ {
+			case "binary", "varbinary":
+				// MySQL already distinguishes SQL NULL (nil interface) from
+				// empty binary data. Preserve that distinction for bytea.
+				converters[i] = func(value any) any {
+					if b, ok := value.([]byte); ok && len(b) == 0 {
+						return []byte{}
+					}
+					return value
+				}
+			}
+		}
+	}
+	return converters
 }
 
 func (d *Dialect) AIPromptAugmentation() string { return d.cat.AI.PromptAugmentation }
