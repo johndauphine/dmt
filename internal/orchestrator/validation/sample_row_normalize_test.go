@@ -1,7 +1,9 @@
 package validation
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"testing"
 
@@ -93,5 +95,52 @@ func TestNormalizePostgresSQLiteValue(t *testing.T) {
 				t.Fatalf("normalized %v and %v, want match=%v", src, tgt, tc.match)
 			}
 		})
+	}
+}
+
+type testExactDecimal string
+
+func (d testExactDecimal) String() string { return string(d) }
+
+func TestCrossEngineSampleDigests(t *testing.T) {
+	for _, tc := range []struct {
+		name, src, tgt, typ string
+		from, to            any
+		match               bool
+	}{
+		{"boolean", "postgres", "mysql", "boolean", true, int64(1), true},
+		{"changed boolean", "postgres", "mysql", "boolean", true, int64(0), false},
+		{"non-boolean integer", "postgres", "mysql", "boolean", true, int64(2), false},
+		{"decimal", "postgres", "clickhouse", "numeric", "9007199254740993.1250", testExactDecimal("9007199254740993.125"), true},
+		{"changed decimal", "postgres", "clickhouse", "numeric", "9007199254740993.1250", testExactDecimal("9007199254740993.1251"), false},
+		{"reverse decimal", "clickhouse", "postgres", "Decimal(20,4)", testExactDecimal("12.34"), "12.3400", true},
+		{"MySQL decimal", "mysql", "clickhouse", "decimal", []byte("12.3400"), testExactDecimal("12.34"), true},
+		{"reverse MySQL decimal", "clickhouse", "mysql", "Decimal(20,4)", testExactDecimal("12.34"), []byte("12.3400"), true},
+		{"empty binary versus NULL", "mysql", "postgres", "varbinary", []byte{}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			normalize := sampleValueNormalizer(tc.src, tc.tgt)
+			digest := func(value any, endpoint string) []byte {
+				if normalize != nil {
+					value = normalize(source.Column{DataType: tc.typ}, value, endpoint)
+				}
+				h := sha256.New()
+				if err := (CanonicalEncoder{}).WriteValue(h, value); err != nil {
+					t.Fatal(err)
+				}
+				return h.Sum(nil)
+			}
+			if got := bytes.Equal(digest(tc.from, tc.src), digest(tc.to, tc.tgt)); got != tc.match {
+				t.Fatalf("digests match = %v, want %v", got, tc.match)
+			}
+		})
+	}
+}
+
+func TestSampleTargetKeyValuesForMixedPostgresKey(t *testing.T) {
+	keys := []any{true, int64(42), false, int64(2)}
+	got := sampleTargetKeyValues(keys, []int{0, 3})
+	if got[0] != int64(1) || got[1] != int64(42) || got[2] != false || got[3] != int64(2) || keys[0] != true {
+		t.Fatalf("unexpected adapted keys %v, input %v", got, keys)
 	}
 }

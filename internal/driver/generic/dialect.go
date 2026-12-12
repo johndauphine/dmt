@@ -372,7 +372,57 @@ func (d *Dialect) ValidDateTypes() map[string]bool {
 // ValueConverters is strategy-selected (#477/#478); the only phase-1
 // strategy is the shared default normalization table.
 func (d *Dialect) ValueConverters(colTypes []string, targetDBType string) []func(any) any {
-	return driver.DefaultValueConverters(colTypes)
+	converters := driver.DefaultValueConverters(colTypes)
+	if d.cat.Name != "mysql" {
+		return converters
+	}
+	if targetDBType == "postgres" || targetDBType == "clickhouse" {
+		for i, typ := range colTypes {
+			if typ == "tinyint(1)" {
+				converters[i] = mysqlBoolean
+			}
+		}
+	}
+	if targetDBType == "clickhouse" {
+		for i, typ := range colTypes {
+			switch typ {
+			case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set", "json", "decimal", "numeric":
+				// The SQL driver binds []byte as an Array for ClickHouse.
+				// Bind text and exact decimal bytes as strings instead.
+				converters[i] = mysqlBytesAsString
+			}
+		}
+	}
+	if targetDBType == "postgres" {
+		for i, typ := range colTypes {
+			switch typ {
+			case "binary", "varbinary":
+				// MySQL already distinguishes SQL NULL (nil interface) from
+				// empty binary data. Preserve that distinction for bytea.
+				converters[i] = func(value any) any {
+					if b, ok := value.([]byte); ok && len(b) == 0 {
+						return []byte{}
+					}
+					return value
+				}
+			}
+		}
+	}
+	return converters
+}
+
+func mysqlBoolean(value any) any {
+	if n, ok := value.(int64); ok && (n == 0 || n == 1) {
+		return n == 1
+	}
+	return value
+}
+
+func mysqlBytesAsString(value any) any {
+	if b, ok := value.([]byte); ok {
+		return string(b)
+	}
+	return value
 }
 
 func (d *Dialect) AIPromptAugmentation() string { return d.cat.AI.PromptAugmentation }

@@ -22,6 +22,14 @@ fixture dumps `fixtures/so2010-minimal[-<engine>].sql` (every source
 produces the same rows, so `dmt validate` is the single parity check
 for every pair).
 
+## Sample validation across PostgreSQL, MySQL, and ClickHouse
+
+With disposable services on loopback and their client CLIs installed, run
+`DMT_BIN=./dmt bash scripts/integration-test-sample-cross-engine.sh` after
+building DMT. The script creates and drops dedicated fixture databases, checks
+stored values in all six directions, and verifies that sampling rejects
+deliberate changes. The script header lists connection overrides.
+
 ## Adding an engine to the matrix (#480 recipe)
 
 Adding engine `X` as the fifth engine touches exactly these spots — no

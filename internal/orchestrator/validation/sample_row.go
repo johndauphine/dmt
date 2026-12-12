@@ -1,17 +1,21 @@
 package validation
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"github.com/johndauphine/dmt/v5/internal/driver"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/johndauphine/dmt/v5/internal/logging"
 	"github.com/johndauphine/dmt/v5/internal/source"
+	"github.com/johndauphine/dmt/v5/internal/typemap"
 )
 
 // SampleRow (Pass B) picks a deterministic random sample of PK
@@ -85,12 +89,20 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 
 	cols := allColumnNames(table)
 	pkCols := pkColumnNames(table)
-	postgresToSQLite := normalizeDriver(src.Driver) == "postgres" && normalizeDriver(tgt.Driver) == "sqlite"
+	normalize, err := sampleTableNormalizer(ctx, src, tgt, table)
+	if err != nil {
+		return PassResult{Pass: s.Name(), Status: "fail", ExecutionError: true, Detail: fmt.Sprintf("reading target column types: %v", err)}
+	}
+
+	integerKeys, err := postgresIntegerSampleKeys(ctx, src, tgt, table, pkCols)
+	if err != nil {
+		return PassResult{Pass: s.Name(), Status: "fail", ExecutionError: true, Detail: fmt.Sprintf("reading target key types: %v", err)}
+	}
 
 	var missing, mismatched, queryErrors, disappeared int
 	var findings []Finding
 	for _, pk := range pks {
-		srcDigest, srcFound, err := fetchRowDigest(ctx, src, table, cols, pkCols, pk, postgresToSQLite)
+		srcDigest, srcFound, err := fetchRowDigest(ctx, src, table, cols, pkCols, pk, normalize)
 		if err != nil {
 			queryErrors++
 			findings = append(findings, Finding{
@@ -103,7 +115,8 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		}
 		// The target stores the transfer's normalized key values, so look the
 		// row up by those rather than by the raw source representation.
-		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, src.normalize(table, pkCols, pk), postgresToSQLite)
+		targetKeys := sampleTargetKeyValues(src.normalize(table, pkCols, pk), integerKeys)
+		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, targetKeys, normalize)
 		if err != nil {
 			queryErrors++
 			findings = append(findings, Finding{
@@ -234,12 +247,73 @@ func samplePKValues(ctx context.Context, ep Endpoint, table source.Table, n int)
 	return out, rows.Err()
 }
 
+// PostgreSQL infers a lookup parameter's type from the actual target key.
+// MySQL TINYINT(1) may map to BOOLEAN or land in an existing integer key.
+func postgresIntegerSampleKeys(ctx context.Context, src, tgt Endpoint, table source.Table, pkCols []string) ([]int, error) {
+	if normalizeDriver(src.Driver) != "mysql" || normalizeDriver(tgt.Driver) != "postgres" {
+		return nil, nil
+	}
+	var candidates []int
+	for i, name := range pkCols {
+		for _, col := range table.Columns {
+			if col.Name == name && driver.ValueConversionType("mysql", col) == "tinyint(1)" {
+				candidates = append(candidates, i)
+				break
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	if tgt.DB == nil {
+		return nil, fmt.Errorf("no PostgreSQL target connection")
+	}
+	selected := make([]string, len(candidates))
+	for i, index := range candidates {
+		selected[i] = tgt.quoteCol(pkCols[index])
+	}
+	rows, err := tgt.DB.QueryContext(ctx, fmt.Sprintf("SELECT %s FROM %s LIMIT 0",
+		strings.Join(selected, ", "), tgt.qualifyTable(table.Name)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, err
+	}
+	var integerKeys []int
+	for i, typ := range types {
+		switch strings.ToLower(typ.DatabaseTypeName()) {
+		case "int2", "int4", "int8", "smallint", "integer", "bigint":
+			integerKeys = append(integerKeys, candidates[i])
+		}
+	}
+	return integerKeys, nil
+}
+
+func sampleTargetKeyValues(keys []any, integerKeys []int) []any {
+	if len(integerKeys) == 0 {
+		return keys
+	}
+	out := slices.Clone(keys)
+	for _, index := range integerKeys {
+		if flag, ok := keys[index].(bool); ok {
+			out[index] = int64(0)
+			if flag {
+				out[index] = int64(1)
+			}
+		}
+	}
+	return out
+}
+
 // fetchRowDigest pulls one row by PK from the endpoint and returns
 // the SHA-256 of its canonicalized contents (or found=false if no
 // row matches). Used by both source and target sides of the
 // sample-row comparison.
 func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
-	cols, pkCols []string, pkValues []any, postgresToSQLite bool) (digest []byte, found bool, err error) {
+	cols, pkCols []string, pkValues []any, normalize sampleNormalizer) (digest []byte, found bool, err error) {
 	if ep.DB == nil {
 		return nil, false, fmt.Errorf("no DB connection")
 	}
@@ -294,14 +368,148 @@ func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
 	enc := CanonicalEncoder{}
 	for i := range cols {
 		value := scanVals[i]
-		if postgresToSQLite {
-			value = normalizePostgresSQLiteValue(table.Columns[i].DataType, value, driver == "sqlite")
+		if normalize != nil {
+			value = normalize(table.Columns[i], value, driver)
 		}
 		if err := enc.WriteValue(h, value); err != nil {
 			return nil, true, fmt.Errorf("canonicalize column %s: %w", cols[i], err)
 		}
 	}
 	return h.Sum(nil), true, nil
+}
+
+type sampleNormalizer func(source.Column, any, string) any
+
+func sampleTableNormalizer(ctx context.Context, src, tgt Endpoint, table source.Table) (sampleNormalizer, error) {
+	sourceDriver, targetDriver := normalizeDriver(src.Driver), normalizeDriver(tgt.Driver)
+	normalize := sampleValueNormalizer(sourceDriver, targetDriver)
+	if sourceDriver != "mysql" || targetDriver != "clickhouse" {
+		return normalize, nil
+	}
+	widths, err := clickHouseCharWidths(ctx, tgt, table)
+	if err != nil || len(widths) == 0 {
+		return normalize, err
+	}
+	return func(col source.Column, value any, endpoint string) any {
+		width := widths[col.Name]
+		if width == 0 {
+			return normalize(col, value, endpoint)
+		}
+		var data []byte
+		switch v := value.(type) {
+		case string:
+			data = []byte(v)
+		case []byte:
+			data = v
+		default:
+			return value
+		}
+		if endpoint == "mysql" && len(data) < width {
+			data = append(bytes.Clone(data), make([]byte, width-len(data))...)
+		}
+		return data
+	}, nil
+}
+
+func clickHouseCharWidths(ctx context.Context, tgt Endpoint, table source.Table) (map[string]int, error) {
+	chars := make(map[string]string)
+	for _, col := range table.Columns {
+		if strings.EqualFold(col.DataType, "char") {
+			chars[tgt.resolve(col.Name)] = col.Name
+		}
+	}
+	if len(chars) == 0 {
+		return nil, nil
+	}
+	if tgt.DB == nil {
+		return nil, fmt.Errorf("no ClickHouse target connection")
+	}
+	rows, err := tgt.DB.QueryContext(ctx, "SELECT name, type FROM system.columns WHERE database = if(? = '', currentDatabase(), ?) AND table = ?",
+		tgt.Schema, tgt.Schema, tgt.resolve(table.Name))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	widths := make(map[string]int)
+	for rows.Next() {
+		var name, decl string
+		if err := rows.Scan(&name, &decl); err != nil {
+			return nil, err
+		}
+		if sourceName, ok := chars[name]; ok {
+			ct := typemap.ToCanonical(typemap.ColumnInfo{UDTName: decl}, "clickhouse")
+			if ct.Kind == typemap.KindChar && ct.Length != nil {
+				widths[sourceName] = *ct.Length
+			}
+		}
+	}
+	return widths, rows.Err()
+}
+
+// sampleValueNormalizer compares mapped values whose drivers scan them
+// differently. It is limited to known engine pairs and column types rather
+// than treating equal-looking values of unrelated types as equivalent.
+func sampleValueNormalizer(src, tgt string) sampleNormalizer {
+	switch {
+	case src == "postgres" && tgt == "sqlite":
+		return func(column source.Column, value any, endpoint string) any {
+			return normalizePostgresSQLiteValue(column.DataType, value, endpoint == "sqlite")
+		}
+	case src == "mysql" && tgt == "postgres":
+		return func(column source.Column, value any, endpoint string) any {
+			if endpoint == "postgres" && driver.ValueConversionType(src, column) == "tinyint(1)" {
+				if n, ok := value.(int64); ok && (n == 0 || n == 1) {
+					return n == 1
+				}
+			}
+			return value
+		}
+	case src == "postgres" && tgt == "mysql":
+		return func(column source.Column, value any, endpoint string) any {
+			if endpoint == "mysql" && (column.DataType == "boolean" || column.DataType == "bool") {
+				if n, ok := value.(int64); ok && (n == 0 || n == 1) {
+					return n == 1
+				}
+			}
+			return value
+		}
+	case src == "clickhouse" && (tgt == "postgres" || tgt == "mysql"),
+		tgt == "clickhouse" && (src == "postgres" || src == "mysql"):
+		return func(column source.Column, value any, endpoint string) any {
+			columnType := typemap.ToCanonical(typemap.ColumnInfo{
+				UDTName: column.DataType, DataType: column.FullDataType,
+			}, src)
+			if columnType.Kind == typemap.KindBoolean && endpoint == "mysql" {
+				if n, ok := value.(int64); ok && (n == 0 || n == 1) {
+					return n == 1
+				}
+			}
+			if columnType.Kind != typemap.KindDecimal {
+				return value
+			}
+			var decimal string
+			switch v := value.(type) {
+			case string:
+				decimal = v
+			case []byte:
+				decimal = string(v)
+			case fmt.Stringer:
+				// clickhouse-go scans Decimal as an exact decimal object.
+				if endpoint != "clickhouse" {
+					return value
+				}
+				decimal = v.String()
+			default:
+				return value
+			}
+			if exact, ok := new(big.Rat).SetString(decimal); ok {
+				return sampleDecimal(exact.RatString())
+			}
+			return value
+		}
+	default:
+		return nil
+	}
 }
 
 type sampleDecimal string

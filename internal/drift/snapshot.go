@@ -78,7 +78,7 @@ func BuildTableSnapshot(table driver.Table) TableSnapshot {
 
 	snapshot.Columns = make([]ColumnSnapshot, 0, len(table.Columns))
 	for _, column := range table.Columns {
-		snapshot.Columns = append(snapshot.Columns, ColumnSnapshot{
+		snapshot.Columns = append(snapshot.Columns, normalizeDecimalDeclaration(ColumnSnapshot{
 			Name:            column.Name,
 			DataType:        column.DataType,
 			MaxLength:       column.MaxLength,
@@ -89,7 +89,7 @@ func BuildTableSnapshot(table driver.Table) TableSnapshot {
 			DefaultValue:    normalizeDefaultValue(column),
 			OrdinalPosition: column.OrdinalPos,
 			SRID:            column.SRID,
-		})
+		}))
 	}
 	sort.SliceStable(snapshot.Columns, func(i, j int) bool {
 		left, right := snapshot.Columns[i], snapshot.Columns[j]

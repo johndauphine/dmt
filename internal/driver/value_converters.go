@@ -3,8 +3,22 @@ package driver
 import (
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 )
+
+// ValueConversionType preserves MySQL's boolean marker without treating
+// arbitrary TINYINT columns as booleans.
+func ValueConversionType(source string, column Column) string {
+	typ := strings.ToLower(column.DataType)
+	if source == "mysql" && typ == "tinyint" {
+		decl, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(column.FullDataType)), " ")
+		if decl == "tinyint(1)" {
+			return decl
+		}
+	}
+	return typ
+}
 
 // DefaultValueConverters resolves each source column type to a scan-value
 // conversion func, nil meaning pass-through (#477). This is the

@@ -228,6 +228,10 @@ func (o *Orchestrator) Resume(ctx context.Context) (resumeErr error) {
 		return err
 	}
 
+	if err := o.validateCrossEngineSchema(tables); err != nil {
+		o.state.CompleteRun(run.ID, "failed", err.Error())
+		return err
+	}
 	o.tables = tables
 	logging.Debug("Found %d tables in source", len(tables))
 

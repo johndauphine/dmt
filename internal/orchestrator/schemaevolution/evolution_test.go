@@ -2622,3 +2622,26 @@ func TestSchemaContractColumnsFreezeFailsOnDroppedColumn(t *testing.T) {
 		t.Fatalf("footer = %q, should not describe report-only retention under freeze", footer)
 	}
 }
+
+func TestClickHouseDecimalDriftFeedsContractPlanning(t *testing.T) {
+	old := drift.TableSnapshot{Name: "items", Columns: []drift.ColumnSnapshot{{Name: "amount", DataType: "Decimal(20,4)"}}}
+	engine := &Engine{cfg: &config.Config{Migration: config.MigrationConfig{
+		TargetMode: "upsert", SchemaContract: &config.SchemaContractConfig{DataType: config.SchemaContractEvolve},
+	}}}
+	for _, tc := range []struct {
+		decl     string
+		nullable bool
+		action   string
+	}{
+		{"Decimal(24,6)", false, SchemaContractActionEvolved},
+		{"Nullable(Decimal(20,4))", true, SchemaContractActionEvolved},
+		{"Decimal(20,6)", false, SchemaContractActionBlocked},
+	} {
+		tables := []source.Table{{Name: "items", Columns: []source.Column{{Name: "amount", DataType: tc.decl, IsNullable: tc.nullable}}}}
+		report := drift.Compare([]drift.TableSnapshot{old}, drift.BuildTableSnapshots(tables))
+		decisions := engine.schemaContractDecisions(report, tables, true)
+		if len(decisions) != 1 || decisions[0].Action != tc.action {
+			t.Fatalf("%s: decisions=%+v, want %s", tc.decl, decisions, tc.action)
+		}
+	}
+}

@@ -25,6 +25,17 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Cross-engine transfer and sampling preserve MySQL empty binary values when
+  writing to PostgreSQL and handle MySQL booleans and MySQL-to-ClickHouse text
+  and decimals. ClickHouse-to-MySQL create plans retain decimal precision
+  and scale. Sampling compares mapped booleans and exact decimals across
+  PostgreSQL, MySQL, and ClickHouse while detecting changes to stored values.
+  ClickHouse decimals outside MySQL's precision or scale limits are rejected
+  before target tables change. MySQL boolean upserts respect PostgreSQL
+  integer targets, including sampling primary keys. ClickHouse decimal
+  widening and nullability changes are tracked separately in schema drift.
+  MySQL CHAR and JSON transfers preserve text in
+  ClickHouse, including validation against existing FixedString columns.
 - Sample validation now compares PostgreSQL booleans and decimals with their
   SQLite integer or real values while still reporting precision loss (#748).
 - ClickHouse: migrating a table with an identity / auto-increment key to

@@ -199,6 +199,10 @@ func (o *Orchestrator) Run(ctx context.Context) (runErr error) {
 		return err
 	}
 
+	if err := o.validateCrossEngineSchema(tables); err != nil {
+		o.state.CompleteRun(runID, "failed", err.Error())
+		return err
+	}
 	o.tables = tables
 	o.progress.SetTablesTotal(len(tables))
 	logging.Debug("Found %d tables", len(tables))
