@@ -46,7 +46,7 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		return PassResult{
 			Pass:   "sample_row",
 			Status: "skipped",
-			Detail: "table has no primary key â€” sampling without a deterministic key isn't reproducible",
+			Detail: "table has no primary key — sampling without a deterministic key isn't reproducible",
 		}
 	}
 
@@ -117,7 +117,7 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 
 		// We started from source PKs so srcFound should always be
 		// true (unless concurrent activity is deleting under us).
-		// tgtFound=false â†’ missing row.
+		// tgtFound=false → missing row.
 		if !srcFound {
 			disappeared++
 			continue
@@ -138,7 +138,7 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 				Pass:     "sample_row",
 				Table:    table.Name,
 				Severity: "error",
-				Detail: fmt.Sprintf("PK %v row digests differ: src=%sâ€¦ tgt=%sâ€¦",
+				Detail: fmt.Sprintf("PK %v row digests differ: src=%s… tgt=%s…",
 					pk, hex.EncodeToString(srcDigest)[:16], hex.EncodeToString(tgtDigest)[:16]),
 			})
 		}
@@ -165,13 +165,13 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 }
 
 // samplePKValues pulls N PK tuples in deterministic order from the
-// source. ORDER BY MD5(PK) â†’ first N. Same sort key on the target
-// side would give the same N PKs, but we don't need that â€” we use
+// source. ORDER BY MD5(PK) → first N. Same sort key on the target
+// side would give the same N PKs, but we don't need that — we use
 // the source's sample to drive PK-lookups against the target.
 //
 // Cross-driver compatible hash: MD5 exists everywhere. The output
 // formatting differs per DB but only matters for ORDER BY purposes
-// â€” the actual values driving the sort are the bytes of the digest.
+// — the actual values driving the sort are the bytes of the digest.
 func samplePKValues(ctx context.Context, ep Endpoint, table source.Table, n int) ([][]any, error) {
 	if ep.DB == nil {
 		return nil, fmt.Errorf("endpoint %s: no DB connection", ep.Driver)
@@ -191,7 +191,7 @@ func samplePKValues(ctx context.Context, ep Endpoint, table source.Table, n int)
 	// MSSQL: HASHBYTES('MD5', CONVERT(...) + CONVERT(...)).
 	// MySQL: MD5(CONCAT_WS('|', col1, col2, ...)).
 	// We build the dialect-specific hash expression here and feed
-	// it into the ORDER BY. The exact algorithm doesn't matter â€”
+	// it into the ORDER BY. The exact algorithm doesn't matter —
 	// only that it produces a deterministic order so the same N
 	// rows surface every run.
 	hashExpr := samplingOrderExpr(ep, pkCols)
@@ -400,7 +400,7 @@ func samplingOrderExpr(ep Endpoint, pkCols []string) string {
 		}
 		return fmt.Sprintf("MD5(CONCAT_WS('|', %s))", strings.Join(parts, ", "))
 	default:
-		// Fall back to lexicographic PK order â€” not random, but
+		// Fall back to lexicographic PK order — not random, but
 		// stable. The sampling still produces a comparable subset.
 		quoted := make([]string, len(pkCols))
 		for i, c := range pkCols {

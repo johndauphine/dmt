@@ -25,6 +25,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Sample validation now compares PostgreSQL booleans and decimals with their
+  SQLite integer or real values while still reporting precision loss (#748).
 - ClickHouse: migrating a table with an identity / auto-increment key to
   ClickHouse no longer fails at CREATE TABLE. ClickHouse has no identity
   columns, so the column is created as a plain column that keeps the
