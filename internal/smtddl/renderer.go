@@ -2,8 +2,8 @@
 //
 // DMT owns migration planning, discovery, execution, and finalization. This
 // package converts discovered metadata into SMT's public schema values and
-// returns create statements and evolution batches without constructing or
-// modifying SQL. Keeping the dependency here prevents SMT's application
+// returns create statements and evolution batches. Keeping the dependency
+// here prevents SMT's application
 // internals from leaking into the DMT driver and orchestrator packages.
 package smtddl
 
@@ -102,7 +102,8 @@ type CheckConstraint struct {
 
 // PlanCreate delegates deterministic create-path construction to SMT's public
 // schema.Renderer.PlanCreate API. DMT retains control of when each returned
-// statement runs, but must execute its SQL verbatim.
+// statement runs. This boundary also applies a narrow adapter for an SMT
+// ClickHouse-to-MySQL decimal rendering limitation.
 func PlanCreate(req Request) (schema.Plan, error) {
 	renderer, err := newRenderer(req)
 	if err != nil {
@@ -532,7 +533,7 @@ func RenderCreateSchema(req Request) (string, error) {
 }
 
 // RenderCreateTable returns the table statement from an SMT create plan. It
-// intentionally does not add a semicolon or otherwise rewrite SMT SQL.
+// returns one executable statement without adding a semicolon.
 func RenderCreateTable(req Request) (string, error) {
 	plan, err := PlanCreate(req)
 	if err != nil {

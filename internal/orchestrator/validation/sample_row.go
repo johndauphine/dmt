@@ -12,6 +12,7 @@ import (
 
 	"github.com/johndauphine/dmt/v5/internal/logging"
 	"github.com/johndauphine/dmt/v5/internal/source"
+	"github.com/johndauphine/dmt/v5/internal/typemap"
 )
 
 // SampleRow (Pass B) picks a deterministic random sample of PK
@@ -85,12 +86,12 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 
 	cols := allColumnNames(table)
 	pkCols := pkColumnNames(table)
-	postgresToSQLite := normalizeDriver(src.Driver) == "postgres" && normalizeDriver(tgt.Driver) == "sqlite"
+	normalize := sampleValueNormalizer(normalizeDriver(src.Driver), normalizeDriver(tgt.Driver))
 
 	var missing, mismatched, queryErrors, disappeared int
 	var findings []Finding
 	for _, pk := range pks {
-		srcDigest, srcFound, err := fetchRowDigest(ctx, src, table, cols, pkCols, pk, postgresToSQLite)
+		srcDigest, srcFound, err := fetchRowDigest(ctx, src, table, cols, pkCols, pk, normalize)
 		if err != nil {
 			queryErrors++
 			findings = append(findings, Finding{
@@ -103,7 +104,7 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		}
 		// The target stores the transfer's normalized key values, so look the
 		// row up by those rather than by the raw source representation.
-		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, src.normalize(table, pkCols, pk), postgresToSQLite)
+		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, src.normalize(table, pkCols, pk), normalize)
 		if err != nil {
 			queryErrors++
 			findings = append(findings, Finding{
@@ -239,7 +240,7 @@ func samplePKValues(ctx context.Context, ep Endpoint, table source.Table, n int)
 // row matches). Used by both source and target sides of the
 // sample-row comparison.
 func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
-	cols, pkCols []string, pkValues []any, postgresToSQLite bool) (digest []byte, found bool, err error) {
+	cols, pkCols []string, pkValues []any, normalize func(source.Column, any, string) any) (digest []byte, found bool, err error) {
 	if ep.DB == nil {
 		return nil, false, fmt.Errorf("no DB connection")
 	}
@@ -294,14 +295,71 @@ func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
 	enc := CanonicalEncoder{}
 	for i := range cols {
 		value := scanVals[i]
-		if postgresToSQLite {
-			value = normalizePostgresSQLiteValue(table.Columns[i].DataType, value, driver == "sqlite")
+		if normalize != nil {
+			value = normalize(table.Columns[i], value, driver)
 		}
 		if err := enc.WriteValue(h, value); err != nil {
 			return nil, true, fmt.Errorf("canonicalize column %s: %w", cols[i], err)
 		}
 	}
 	return h.Sum(nil), true, nil
+}
+
+// sampleValueNormalizer compares mapped values whose drivers scan them
+// differently. It is limited to known engine pairs and column types rather
+// than treating equal-looking values of unrelated types as equivalent.
+func sampleValueNormalizer(src, tgt string) func(source.Column, any, string) any {
+	switch {
+	case src == "postgres" && tgt == "sqlite":
+		return func(column source.Column, value any, endpoint string) any {
+			return normalizePostgresSQLiteValue(column.DataType, value, endpoint == "sqlite")
+		}
+	case src == "postgres" && tgt == "mysql":
+		return func(column source.Column, value any, endpoint string) any {
+			if endpoint == "mysql" && (column.DataType == "boolean" || column.DataType == "bool") {
+				if n, ok := value.(int64); ok && (n == 0 || n == 1) {
+					return n == 1
+				}
+			}
+			return value
+		}
+	case src == "clickhouse" && (tgt == "postgres" || tgt == "mysql"),
+		tgt == "clickhouse" && (src == "postgres" || src == "mysql"):
+		return func(column source.Column, value any, endpoint string) any {
+			columnType := typemap.ToCanonical(typemap.ColumnInfo{
+				UDTName: column.DataType, DataType: column.FullDataType,
+			}, src)
+			if columnType.Kind == typemap.KindBoolean && endpoint == "mysql" {
+				if n, ok := value.(int64); ok && (n == 0 || n == 1) {
+					return n == 1
+				}
+			}
+			if columnType.Kind != typemap.KindDecimal {
+				return value
+			}
+			var decimal string
+			switch v := value.(type) {
+			case string:
+				decimal = v
+			case []byte:
+				decimal = string(v)
+			case fmt.Stringer:
+				// clickhouse-go scans Decimal as an exact decimal object.
+				if endpoint != "clickhouse" {
+					return value
+				}
+				decimal = v.String()
+			default:
+				return value
+			}
+			if exact, ok := new(big.Rat).SetString(decimal); ok {
+				return sampleDecimal(exact.RatString())
+			}
+			return value
+		}
+	default:
+		return nil
+	}
 }
 
 type sampleDecimal string
