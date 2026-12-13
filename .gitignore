@@ -9,6 +9,7 @@ dmt-*
 # Config with secrets
 *.yaml
 !internal/driver/generic/catalogs/*.yaml
+!tools/matrixprobe/catalogs/*.yaml
 *.yml
 !examples/*.yaml
 !examples/*.yml
@@ -60,3 +61,6 @@ vendor/
 .antigravitycli/
 
 # Compiled binary from `go build ./cmd/dmt` (correct output is ./dmt via make build)
+
+# Engine-matrix probe output (reports, generated configs, dmt logs)
+matrix-probe-out/

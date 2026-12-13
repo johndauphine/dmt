@@ -1,0 +1,38 @@
+# SQL Server source types for the engine-matrix probe. Each table is
+# (id int PRIMARY KEY, v <type> NULL); values are SQL literals, one row each.
+# kind tells the independent check how to compare values across engines.
+engine: mssql
+tables:
+  - {name: t_tinyint, type: tinyint, kind: int, values: ["0", "255", "7", "NULL"]}
+  - {name: t_smallint, type: smallint, kind: int, values: ["-32768", "32767", "0", "NULL"]}
+  - {name: t_int, type: int, kind: int, values: ["-2147483648", "2147483647", "0", "NULL"]}
+  - {name: t_bigint, type: bigint, kind: int, values: ["-9223372036854775808", "9223372036854775807", "0", "NULL"]}
+  - {name: t_bit, type: bit, kind: bool, values: ["1", "0", "NULL"]}
+  - {name: t_decimal, type: "decimal(20,4)", kind: decimal, values: ["12.3400", "-0.0001", "9999999999999999.9999", "NULL"]}
+  - {name: t_numeric38, type: "numeric(38,0)", kind: decimal, values: ["12345678901234567890123456789012345678", "0", "-1", "NULL"]}
+  - {name: t_numeric38s, type: "numeric(38,10)", kind: decimal, values: ["1234567890123456789012345678.0123456789", "-0.0000000001", "NULL"]}
+  - {name: t_money, type: money, kind: decimal, values: ["12.34", "-922337203685477.5808", "922337203685477.5807", "0.0001", "NULL"]}
+  - {name: t_smallmoney, type: smallmoney, kind: decimal, values: ["12.34", "-214748.3648", "214748.3647", "NULL"]}
+  - {name: t_float, type: float, kind: float, values: ["0.1", "1e308", "-2.5", "2.2250738585072014e-308", "NULL"]}
+  - {name: t_real, type: real, kind: real, values: ["0.1", "3.4e38", "-2.5", "NULL"]}
+  - {name: t_date, type: date, kind: date, values: ["'2024-02-29'", "'0001-01-01'", "'9999-12-31'", "NULL"]}
+  - {name: t_time, type: "time(7)", kind: time, values: ["'23:59:59.9999999'", "'00:00:00'", "'12:34:56.5'", "NULL"]}
+  - {name: t_time0, type: "time(0)", kind: time, values: ["'23:59:59'", "'00:00:00'", "NULL"]}
+  - {name: t_datetime, type: datetime, kind: timestamp, values: ["'2024-02-29 23:59:59.997'", "'1753-01-01'", "'9999-12-31 23:59:59.997'", "'2024-01-01 00:00:00.003'", "NULL"]}
+  - {name: t_smalldatetime, type: smalldatetime, kind: timestamp, values: ["'2024-02-29 23:59'", "'1900-01-01'", "'2079-06-06'", "NULL"]}
+  - {name: t_datetime2, type: "datetime2(7)", kind: timestamp, values: ["'2024-02-29 23:59:59.1234567'", "'0001-01-01'", "'9999-12-31 23:59:59.9999999'", "NULL"]}
+  - {name: t_datetime2_0, type: "datetime2(0)", kind: timestamp, values: ["'2024-02-29 23:59:59'", "'0001-01-01'", "NULL"]}
+  - {name: t_dto, type: "datetimeoffset(7)", kind: timestamptz, values: ["'2024-02-29 23:59:59.1234567 +05:30'", "'2000-01-01 00:00:00 -08:00'", "'1970-01-01 00:00:00 +00:00'", "NULL"]}
+  - {name: t_char, type: "char(10)", kind: text, values: ["'ab'", "''", "'0123456789'", "NULL"]}
+  - {name: t_nchar, type: "nchar(5)", kind: text, values: ["N'é'", "N''", "N'汉字'", "NULL"]}
+  - {name: t_varchar, type: "varchar(50)", kind: text, values: ["'hello'", "''", "' trailing  '", "NULL"]}
+  - {name: t_varcharmax, type: "varchar(max)", kind: text, values: ["'x'", "REPLICATE(CAST('y' AS varchar(max)), 9000)", "NULL"]}
+  - {name: t_nvarchar, type: "nvarchar(50)", kind: text, values: ["N'héllo 汉字'", "N''", "NULL"]}
+  - {name: t_nvarcharmax, type: "nvarchar(max)", kind: text, values: ["N'héllo 汉字 🎉'", "N''", "REPLICATE(CAST(N'x' AS nvarchar(max)), 5000)", "NULL"]}
+  - {name: t_text, type: text, kind: text, values: ["'legacy text'", "''", "NULL"]}
+  - {name: t_ntext, type: ntext, kind: text, values: ["N'legacy ntext é'", "N''", "NULL"]}
+  - {name: t_binary, type: "binary(4)", kind: bytes, values: ["0x01020304", "0x00", "0xFF", "NULL"]}
+  - {name: t_varbinary, type: "varbinary(max)", kind: bytes, values: ["0x00FF10", "0x", "0x41424344", "NULL"]}
+  - {name: t_image, type: image, kind: bytes, values: ["0x89504E47", "0x", "NULL"]}
+  - {name: t_guid, type: uniqueidentifier, kind: uuid, values: ["'6F9619FF-8B86-D011-B42D-00C04FC964FF'", "'00000000-0000-0000-0000-000000000000'", "NULL"]}
+  - {name: t_xml, type: xml, kind: text, values: ["'<a b=\"1\">x</a>'", "'<r/>'", "NULL"]}

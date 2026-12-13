@@ -1,4 +1,5 @@
 .PHONY: build clean test test-short test-coverage run install check setup-hooks \
+        matrix-probe-up matrix-probe-down matrix-probe \
         load-fixture-pgbench load-fixture-so2010-minimal \
         load-fixture-so2010-minimal-mssql load-fixture-so2010-minimal-pg \
         load-fixture-so2010-minimal-mysql test-fixtures-load \
@@ -75,6 +76,30 @@ lint:
 # Bind mounts go through VirtioFS (~1.5 GB/s) — 3x slower, kills throughput.
 # On native Linux, bind mounts use host ext4/xfs directly and don't have this penalty.
 # To remove named volumes: docker volume rm mssql-test-data pg-test-data mssql-bench-data pg-bench-data
+
+# Engine-matrix probe (docs/MATRIX_PROBE.md): disposable servers on ports
+# that cannot collide with the test or bench containers, no volumes.
+# MySQL enables local_infile so dmt's LOAD DATA bulk path is exercised.
+matrix-probe-up:
+	docker run -d --rm --name matrixprobe-mssql \
+		-e 'ACCEPT_EULA=Y' -e 'MSSQL_SA_PASSWORD=TestPass2024' \
+		-p 127.0.0.1:14331:1433 mcr.microsoft.com/mssql/server:2022-latest
+	docker run -d --rm --name matrixprobe-pg \
+		-e 'POSTGRES_PASSWORD=TestPass2024' \
+		-p 127.0.0.1:54321:5432 postgres:16-alpine
+	docker run -d --rm --name matrixprobe-mysql \
+		-e 'MYSQL_ROOT_PASSWORD=TestPass2024' \
+		-p 127.0.0.1:33061:3306 mysql:8.0 --local-infile=1 --skip-log-bin
+	docker run -d --rm --name matrixprobe-clickhouse \
+		-e 'CLICKHOUSE_PASSWORD=TestPass2024' \
+		-p 127.0.0.1:19001:9000 clickhouse/clickhouse-server:24.8
+
+matrix-probe-down:
+	docker rm -f matrixprobe-mssql matrixprobe-pg matrixprobe-mysql matrixprobe-clickhouse 2>/dev/null || true
+
+# Run the probe against those servers; the report lands in matrix-probe-out/.
+matrix-probe: build
+	go run ./tools/matrixprobe
 
 # ClickHouse test server for the catalog-engine integration tests
 # (internal/driver/generic/clickhouse_integration_test.go).
