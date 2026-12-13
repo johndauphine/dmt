@@ -233,6 +233,13 @@ queries:
   date_column: |
     SELECT udt_name FROM information_schema.columns
     WHERE table_schema = $1 AND table_name = $2 AND column_name = $3
+  # Unconstrained numeric profiling (#771). NaN and Infinity have no scale
+  # and are skipped; a value below 1 has zero integer digits.
+  decimal_max_scale: "MAX(scale({column}))"
+  decimal_max_integer_digits: |
+    MAX(CASE WHEN scale({column}) IS NULL THEN NULL
+             WHEN trunc(abs({column})) = 0 THEN 0
+             ELSE length(trunc(abs({column}))::text) END)
 
 date_types:
   - timestamp

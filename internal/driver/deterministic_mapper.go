@@ -150,6 +150,10 @@ func smtDDLRequest(req TableDDLRequest) smtddl.Request {
 			// type below instead.
 			DatetimePrecision: column.DatetimePrecision,
 		}
+		// An unconstrained decimal sized from the source data (#771).
+		if fit := column.FittedDecimal; fit != nil {
+			table.Columns[i].Precision, table.Columns[i].Scale = fit.Precision, fit.Scale
+		}
 		if Canonicalize(req.SourceDBType) == typemap.DialectMySQL {
 			table.Columns[i] = smtddl.ProjectMySQLFullDataType(table.Columns[i])
 		}

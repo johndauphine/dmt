@@ -213,6 +213,12 @@ func (t *Table) GetColumnNames() []string {
 }
 
 // Column represents a table column.
+// DecimalShape is a DECIMAL(Precision, Scale) declaration.
+type DecimalShape struct {
+	Precision int
+	Scale     int
+}
+
 type Column struct {
 	Name         string `json:"name"`
 	DataType     string `json:"data_type"`
@@ -229,8 +235,13 @@ type Column struct {
 	// temporal column (SQL Server datetime2(7) → 7), nil when the reader
 	// does not report it. It reaches SMT so the target keeps the precision
 	// and warns when it must clamp (#768).
-	DatetimePrecision *int     `json:"datetime_precision,omitempty"`
-	SampleValues      []string `json:"sample_values,omitempty"` // Sample data values for AI type mapping context
+	DatetimePrecision *int `json:"datetime_precision,omitempty"`
+	// FittedDecimal is the DECIMAL(p,s) shape sized from the source data for
+	// an unconstrained decimal column on a target with no unconstrained
+	// decimal type (#771). It is set just before tables are created and only
+	// steers DDL, so it is never serialized.
+	FittedDecimal *DecimalShape `json:"-"`
+	SampleValues  []string      `json:"sample_values,omitempty"` // Sample data values for AI type mapping context
 }
 
 // IsIntegerType returns true if the column is an integer type.

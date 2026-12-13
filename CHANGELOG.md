@@ -25,6 +25,16 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Unconstrained PostgreSQL `numeric` columns are sized from the source data
+  before `drop_recreate` creates tables on SQL Server or MySQL (#771), which
+  have no unconstrained decimal type. dmt scans each such column once and
+  keeps the default `DECIMAL(38,18)` / `DECIMAL(65,30)` when the data fits.
+  Otherwise it widens the scale or the integer part, for example
+  `DECIMAL(38,20)` for 20 fractional digits. If no `DECIMAL` can hold a
+  column, the run stops before changing the target and lists each column
+  (exit 3). Previously such values failed mid-transfer. SQL Server ↔
+  PostgreSQL sample validation also compares decimals by exact value, so
+  SQL Server's padding to the column scale no longer reports a mismatch.
 - SQL Server sources now report each temporal column's fractional-seconds
   precision to DDL planning (#768). Targets keep it instead of using
   defaults, and a target that must clamp it says so before the run:

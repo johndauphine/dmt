@@ -623,6 +623,10 @@ func (o *Orchestrator) prepareResumeTargetTable(
 		if err := o.clearResumeProgress(runID, taskKey, taskID, t.Name); err != nil {
 			return err
 		}
+		// Size unconstrained decimals the way a fresh run does (#771).
+		if err := fitUnconstrainedDecimals(ctx, o.sourcePool, o.config.Source.Type, o.config.Target.Type, []source.Table{t}); err != nil {
+			return err
+		}
 		if err := o.targetPool.CreateTable(ctx, &t, o.config.Target.Schema); err != nil {
 			return fmt.Errorf("creating table %s: %w", t.Name, err)
 		}

@@ -248,6 +248,12 @@ type QueriesSpec struct {
 	// tokens {column} (quoted) and {table} (qualified). mssql casts
 	// through datetime2(7) to keep full tick precision.
 	MaxDate string `yaml:"max_date"`
+	// DecimalMaxScale and DecimalMaxIntegerDigits are aggregate
+	// expressions over {column} (quoted) that measure an unconstrained
+	// decimal column (#771): the most fractional digits and the most
+	// integer digits of any value. Both empty = no DecimalProfiler support.
+	DecimalMaxScale         string `yaml:"decimal_max_scale"`
+	DecimalMaxIntegerDigits string `yaml:"decimal_max_integer_digits"`
 	// PartitionStrategy selects an imperative partitioner instead of
 	// PartitionBoundaries ("min_max_even": MIN/MAX index seeks + even
 	// ranges — mssql's fast path; NTILE over 10M+ rows is a full scan).

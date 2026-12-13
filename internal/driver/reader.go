@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/johndauphine/dmt/v5/internal/stats"
@@ -16,6 +17,28 @@ import (
 type IncrementalDateReader interface {
 	GetDateColumnInfo(ctx context.Context, schema, table string, candidates []string) (columnName, dataType string, found bool)
 	GetMaxDateColumnValue(ctx context.Context, schema, table, column string) (*time.Time, error)
+}
+
+// DecimalProfile is the observed shape of an unconstrained decimal column's
+// values: the most fractional digits and the most integer digits any value
+// has. HasValues is false for an empty or all-NULL column.
+type DecimalProfile struct {
+	MaxScale         int
+	MaxIntegerDigits int
+	HasValues        bool
+}
+
+// ErrDecimalProfileUnsupported reports that a source engine cannot measure
+// unconstrained decimal columns.
+var ErrDecimalProfileUnsupported = errors.New("decimal profiling is not supported by this source")
+
+// DecimalProfiler is the optional source capability of measuring
+// unconstrained decimal columns (#771), so a target without an unconstrained
+// decimal type can size DECIMAL(p,s) to the data before any table is created.
+// Implementations return ErrDecimalProfileUnsupported when the engine's
+// catalog declares no profiling queries.
+type DecimalProfiler interface {
+	ProfileDecimalColumns(ctx context.Context, schema, table string, columns []string) (map[string]DecimalProfile, error)
 }
 
 // Reader represents a database reader that can stream data from source tables.
