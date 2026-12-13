@@ -70,8 +70,9 @@ func hasUUIDSourceColumn(sourceTypes []string) bool {
 
 // convertGUIDsForBulkCopy replaces UUID text in uniqueidentifier columns with
 // SQL Server's wire bytes. Values that are already 16 bytes pass through.
-// Text that is not a UUID is an error rather than a guess.
-func convertGUIDsForBulkCopy(row []any, guidCols []bool) error {
+// Text that is not a UUID is an error rather than a guess; cols names the
+// row's columns for that error.
+func convertGUIDsForBulkCopy(row []any, cols []string, guidCols []bool) error {
 	for i, isGUID := range guidCols {
 		if !isGUID || i >= len(row) {
 			continue
@@ -90,6 +91,9 @@ func convertGUIDsForBulkCopy(row []any, guidCols []bool) error {
 		}
 		wire, err := mssqlGUIDWireBytes(text)
 		if err != nil {
+			if i < len(cols) {
+				return fmt.Errorf("column %s: %w", cols[i], err)
+			}
 			return err
 		}
 		row[i] = wire

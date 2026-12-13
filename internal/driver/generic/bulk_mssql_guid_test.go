@@ -50,7 +50,7 @@ func TestConvertGUIDsForBulkCopy(t *testing.T) {
 		nil,                                    // NULL → unchanged
 		"6f9619ff-8b86-d011-b42d-00c04fc964ff", // not a GUID column → unchanged
 	}
-	if err := convertGUIDsForBulkCopy(row, []bool{true, true, true, true, false}); err != nil {
+	if err := convertGUIDsForBulkCopy(row, nil, []bool{true, true, true, true, false}); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -65,10 +65,10 @@ func TestConvertGUIDsForBulkCopy(t *testing.T) {
 		t.Fatalf("non-GUID column changed: %#v", row[4])
 	}
 
-	if err := convertGUIDsForBulkCopy([]any{"oops"}, []bool{true}); err == nil {
-		t.Fatal("non-UUID text in a uniqueidentifier column should fail")
+	if err := convertGUIDsForBulkCopy([]any{"oops"}, []string{"owner_id"}, []bool{true}); err == nil || !strings.Contains(err.Error(), "owner_id") {
+		t.Fatalf("non-UUID text in a uniqueidentifier column should fail naming the column, got %v", err)
 	}
-	if err := convertGUIDsForBulkCopy([]any{"oops"}, nil); err != nil {
+	if err := convertGUIDsForBulkCopy([]any{"oops"}, nil, nil); err != nil {
 		t.Fatalf("no GUID columns should leave the row alone: %v", err)
 	}
 }

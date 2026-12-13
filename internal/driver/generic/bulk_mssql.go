@@ -266,7 +266,7 @@ func mssqlBulkWrite(ctx context.Context, env bulkEnv, opts driver.WriteBatchOpti
 
 			for _, row := range subBatch {
 				converted := convertRowForBulkCopy(row, opts.ColumnTypes)
-				if err := convertGUIDsForBulkCopy(converted, guidCols); err != nil {
+				if err := convertGUIDsForBulkCopy(converted, opts.Columns, guidCols); err != nil {
 					return fmt.Errorf("adding row: %w", err)
 				}
 				if err := bulk.AddRow(converted); err != nil {
@@ -655,7 +655,7 @@ func mssqlBulkInsertToTemp(ctx context.Context, conn *sql.Conn, tempTable string
 
 	for _, row := range rows {
 		converted := convertRowForBulkCopy(row, colTypes)
-		if err := convertGUIDsForBulkCopy(converted, guidCols); err != nil {
+		if err := convertGUIDsForBulkCopy(converted, cols, guidCols); err != nil {
 			return err
 		}
 		if _, err := stmt.ExecContext(ctx, converted...); err != nil {
