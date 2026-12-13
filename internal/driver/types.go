@@ -214,18 +214,23 @@ func (t *Table) GetColumnNames() []string {
 
 // Column represents a table column.
 type Column struct {
-	Name         string   `json:"name"`
-	DataType     string   `json:"data_type"`
-	FullDataType string   `json:"full_data_type,omitempty"`
-	MaxLength    int      `json:"max_length"`
-	Precision    int      `json:"precision"`
-	Scale        int      `json:"scale"`
-	IsNullable   bool     `json:"is_nullable"`
-	IsIdentity   bool     `json:"is_identity"`
-	DefaultValue string   `json:"default_value,omitempty"`
-	OrdinalPos   int      `json:"ordinal_position"`
-	SRID         int      `json:"srid,omitempty"`          // Spatial Reference ID for geography/geometry columns (0 = default/unset)
-	SampleValues []string `json:"sample_values,omitempty"` // Sample data values for AI type mapping context
+	Name         string `json:"name"`
+	DataType     string `json:"data_type"`
+	FullDataType string `json:"full_data_type,omitempty"`
+	MaxLength    int    `json:"max_length"`
+	Precision    int    `json:"precision"`
+	Scale        int    `json:"scale"`
+	IsNullable   bool   `json:"is_nullable"`
+	IsIdentity   bool   `json:"is_identity"`
+	DefaultValue string `json:"default_value,omitempty"`
+	OrdinalPos   int    `json:"ordinal_position"`
+	SRID         int    `json:"srid,omitempty"` // Spatial Reference ID for geography/geometry columns (0 = default/unset)
+	// DatetimePrecision is the declared fractional-seconds precision of a
+	// temporal column (SQL Server datetime2(7) → 7), nil when the reader
+	// does not report it. It reaches SMT so the target keeps the precision
+	// and warns when it must clamp (#768).
+	DatetimePrecision *int     `json:"datetime_precision,omitempty"`
+	SampleValues      []string `json:"sample_values,omitempty"` // Sample data values for AI type mapping context
 }
 
 // IsIntegerType returns true if the column is an integer type.

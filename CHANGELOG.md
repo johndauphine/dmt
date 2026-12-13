@@ -25,6 +25,16 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- SQL Server sources now report each temporal column's fractional-seconds
+  precision to DDL planning (#768). Targets keep it instead of using
+  defaults, and a target that must clamp it says so before the run:
+  `datetime2(7)`, `datetimeoffset(7)` and `time(7)` into PostgreSQL render
+  with precision 6 and log "fractional-seconds precision 7 clamped to target
+  max 6". Behavior changes in created tables: `datetime` → PostgreSQL
+  `timestamp(3)`, `smalldatetime` → `timestamp(0)`, SQL Server targets keep
+  the declared precision (`datetime` → `DATETIME2(3)`), and `time(7)` into
+  MySQL becomes `TIME(6)` instead of `TIME`, which dropped all fractional
+  seconds.
 - SQL Server ↔ PostgreSQL sample validation compares `time` values by time of
   day (#769); identical values no longer fail. SQL Server temporal values
   migrated to PostgreSQL compare at microseconds, the precision PostgreSQL

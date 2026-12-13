@@ -290,7 +290,7 @@ func schemaOrEmpty(cat *Catalog, schema string) string {
 
 // loadColumns maps describe_table's canonical shape: (ordinal, name,
 // decl_type, [full_decl_type], max_length, precision, scale, is_nullable,
-// default_value, pk_ordinal, [is_identity]).
+// default_value, pk_ordinal, [is_identity], [datetime_precision]).
 func (r *Reader) loadColumns(ctx context.Context, t *driver.Table) error {
 	rows, err := r.db.QueryContext(ctx, r.cat.Introspection.DescribeTable, r.introArgs(t.Schema, t.Name)...)
 	if err != nil {
@@ -315,6 +315,7 @@ func (r *Reader) loadColumns(ctx context.Context, t *driver.Table) error {
 			dflt                sql.NullString
 			pkOrd               int
 			isIdentity          int
+			datetimePrecision   sql.NullInt64
 		)
 		dests := []any{&ordinal, &name, &declType}
 		if r.cat.Introspection.FullTypeInDescribe {
@@ -323,6 +324,9 @@ func (r *Reader) loadColumns(ctx context.Context, t *driver.Table) error {
 		dests = append(dests, &maxLen, &prec, &scale, &nullable, &dflt, &pkOrd)
 		if r.cat.Introspection.IdentityInDescribe {
 			dests = append(dests, &isIdentity)
+		}
+		if r.cat.Introspection.DatetimePrecisionInDescribe {
+			dests = append(dests, &datetimePrecision)
 		}
 		if err := rows.Scan(dests...); err != nil {
 			return fmt.Errorf("scanning column: %w", err)
@@ -347,6 +351,10 @@ func (r *Reader) loadColumns(ctx context.Context, t *driver.Table) error {
 		}
 		if col.FullDataType == "" {
 			col.FullDataType = col.DataType
+		}
+		if datetimePrecision.Valid {
+			fsp := int(datetimePrecision.Int64)
+			col.DatetimePrecision = &fsp
 		}
 		t.Columns = append(t.Columns, col)
 

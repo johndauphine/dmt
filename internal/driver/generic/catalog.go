@@ -295,6 +295,10 @@ type IntrospectionSpec struct {
 	// COLUMN_TYPE ("int unsigned", "enum('a','b')") while retaining
 	// DATA_TYPE as the base dispatch type.
 	FullTypeInDescribe bool `yaml:"full_type_in_describe"`
+	// DatetimePrecisionInDescribe: describe_table returns a final column
+	// with the temporal fractional-seconds precision (SQL Server
+	// INFORMATION_SCHEMA DATETIME_PRECISION), NULL for other types (#768).
+	DatetimePrecisionInDescribe bool `yaml:"datetime_precision_in_describe"`
 	// AvgRowLength is an optional stats query — params like the other
 	// per-table queries — returning the engine's average row size in
 	// bytes (mysql information_schema.TABLES.AVG_ROW_LENGTH). Empty
