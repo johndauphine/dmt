@@ -13,9 +13,11 @@ Start new work on a branch from current `origin/main`. Prioritize correctness fo
 | PR | Behavior and evidence |
 | --- | --- |
 | [#745](https://github.com/johndauphine/dmt/pull/745) | Strict config loading before writes, consistent fresh and resumed sample validation, and Windows CI/cache hardening. |
-| [#748](https://github.com/johndauphine/dmt/pull/748) | PostgreSQL-to-SQLite sampling accepts mapped boolean and numeric values. A disposable live migration passed, and a deliberate value change failed validation. The SQLite precision and TEXT cases below remain open. |
+| [#748](https://github.com/johndauphine/dmt/pull/748) | PostgreSQL-to-SQLite sampling accepts mapped boolean and numeric values. A disposable live migration passed, and a deliberate value change failed validation. The SQLite precision and TEXT follow-ups landed in #764 and #765. |
 | [#758](https://github.com/johndauphine/dmt/pull/758) | Fixed binary NULL/empty handling, boolean writes and sample lookups, ClickHouse string and decimal transfers, and MySQL decimal DDL and evolution. The committed live fixture checks six directions among PostgreSQL, MySQL, and ClickHouse, including deliberate mismatches and loss rejection before target changes. SQL Server is covered separately by the repository integration workflows. |
 | [#762](https://github.com/johndauphine/dmt/pull/762) | MySQL boolean checkpoints stay source-typed. Interrupted live runs resumed into PostgreSQL BOOLEAN and SMALLINT after expiring the disposable lease. Live MySQL-to-ClickHouse migrations verified one-row chunks for text, exact decimal, and composite keys. Automated tests cover PostgreSQL cleanup bounds and unsafe ClickHouse resume. |
+| [#764](https://github.com/johndauphine/dmt/pull/764) | Closes #749. PostgreSQL-to-SQLite sampling compares integral REAL values by their exact integer value, so 9223372036854775808 (stored as 2^63) passes and 9223372036854776000 reports the loss. Fractional REALs keep the shortest round-trip spelling. Tests store values in real SQLite columns and compare row digests. |
+| [#765](https://github.com/johndauphine/dmt/pull/765) | Closes #750. Sampling fetches both rows before hashing and normalizes each value against its peer. When SQLite returns TEXT, NUMERIC values compare as exact text (`12.3400` matches only `12.3400`). INTEGER and REAL storage keep exact numeric comparison, and BLOB is never treated as a decimal. Known gap: a fractional REAL whose source spells the double's full exact value (17+ significant digits) still reports a mismatch. |
 
 Eligible MySQL keys retain tuple pagination into ClickHouse, but partial tuple replay is rejected before target mutation because duplicate-safe replay is unavailable. Use a fresh migration with a disposable target when reproducing this case. Single-row chunks exercise cursor boundaries. They provide no throughput measurement.
 
@@ -43,4 +45,4 @@ The [hosted integration workflow](../.github/workflows/integration.yml) covers P
 
 ## Deferred issues
 
-- [#759](https://github.com/johndauphine/dmt/issues/759) Native Windows tests can fail cleaning up a read-only schema-evolution audit file.
+- [#759](https://github.com/johndauphine/dmt/issues/759) Native Windows tests can fail cleaning up a read-only schema-evolution audit file. Not reproduced on Windows 11 ARM64 with Go 1.25.7 or 1.26.2, as SYSTEM or an interactive user, or with temp on a Parallels shared folder (see the issue comment). The hosted Windows CI job does not run `./internal/orchestrator/schemaevolution`. Needs the original failing test, error text, Go version, account, and filesystem before a fix.
