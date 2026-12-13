@@ -213,6 +213,11 @@ func mssqlBulkWrite(ctx context.Context, env bulkEnv, opts driver.WriteBatchOpti
 		return fmt.Errorf("setting lock timeout: %w", err)
 	}
 
+	guidCols, err := mssqlGUIDTargetColumns(ctx, conn, fullTableName, false, opts.Columns, opts.ColumnTypes)
+	if err != nil {
+		return err
+	}
+
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
@@ -260,7 +265,11 @@ func mssqlBulkWrite(ctx context.Context, env bulkEnv, opts driver.WriteBatchOpti
 			}
 
 			for _, row := range subBatch {
-				if err := bulk.AddRow(convertRowForBulkCopy(row, opts.ColumnTypes)); err != nil {
+				converted := convertRowForBulkCopy(row, opts.ColumnTypes)
+				if err := convertGUIDsForBulkCopy(converted, opts.Columns, guidCols); err != nil {
+					return fmt.Errorf("adding row: %w", err)
+				}
+				if err := bulk.AddRow(converted); err != nil {
 					return fmt.Errorf("adding row: %w", err)
 				}
 			}
@@ -623,6 +632,13 @@ func mssqlBulkInsertToTemp(ctx context.Context, conn *sql.Conn, tempTable string
 		return nil
 	}
 
+	// The staging table is a copy of the target, so its column types
+	// decide the GUID conversion the same way the target's would.
+	guidCols, err := mssqlGUIDTargetColumns(ctx, conn, tempTable, true, cols, colTypes)
+	if err != nil {
+		return err
+	}
+
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -638,7 +654,11 @@ func mssqlBulkInsertToTemp(ctx context.Context, conn *sql.Conn, tempTable string
 	defer stmt.Close()
 
 	for _, row := range rows {
-		if _, err := stmt.ExecContext(ctx, convertRowForBulkCopy(row, colTypes)...); err != nil {
+		converted := convertRowForBulkCopy(row, colTypes)
+		if err := convertGUIDsForBulkCopy(converted, cols, guidCols); err != nil {
+			return err
+		}
+		if _, err := stmt.ExecContext(ctx, converted...); err != nil {
 			return err
 		}
 	}

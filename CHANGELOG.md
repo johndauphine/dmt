@@ -25,6 +25,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- SQL Server targets accept UUIDs (#767). PostgreSQL `uuid` columns, and SQL
+  Server-to-SQL Server `uniqueidentifier` columns, failed bulk copy with
+  "invalid type for Guid column: string". UUID text is now sent as SQL
+  Server's wire bytes when the destination column is `uniqueidentifier`, in
+  both direct and staged (upsert, replay) writes; text destination columns
+  keep text. Sample validation compares SQL Server GUIDs as UUID text.
 - PostgreSQL-to-SQLite sample validation compares NUMERIC values that SQLite
   stores as TEXT (an existing table loaded by upsert) as exact text (#750).
   Identical text such as `12.3400` now passes; `12.3500` or `617/50` fail.

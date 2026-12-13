@@ -403,7 +403,7 @@ type sampleNormalizer func(column source.Column, value any, endpoint string, pee
 
 func sampleTableNormalizer(ctx context.Context, src, tgt Endpoint, table source.Table) (sampleNormalizer, error) {
 	sourceDriver, targetDriver := normalizeDriver(src.Driver), normalizeDriver(tgt.Driver)
-	normalize := sampleValueNormalizer(sourceDriver, targetDriver)
+	normalize := withSQLServerGUIDText(targetDriver, sampleValueNormalizer(sourceDriver, targetDriver))
 	if sourceDriver != "mysql" || targetDriver != "clickhouse" {
 		return normalize, nil
 	}
@@ -465,6 +465,29 @@ func clickHouseCharWidths(ctx context.Context, tgt Endpoint, table source.Table)
 		}
 	}
 	return widths, rows.Err()
+}
+
+// withSQLServerGUIDText makes a SQL Server target's uniqueidentifier, which
+// the driver scans as 16 mixed-endian bytes, compare as the UUID text the
+// transfer reads from the source (#767). Only 16-byte values in UUID-typed
+// columns are touched; text and NULL pass through to next.
+func withSQLServerGUIDText(targetDriver string, next sampleNormalizer) sampleNormalizer {
+	if targetDriver != "mssql" {
+		return next
+	}
+	formatGUID := driver.DefaultValueConverters([]string{"uniqueidentifier"})[0]
+	return func(column source.Column, value any, endpoint string, peer any) any {
+		if raw, ok := value.([]byte); ok && endpoint == "mssql" && len(raw) == 16 {
+			switch strings.ToLower(column.DataType) {
+			case "uuid", "uniqueidentifier":
+				value = formatGUID(raw)
+			}
+		}
+		if next == nil {
+			return value
+		}
+		return next(column, value, endpoint, peer)
+	}
 }
 
 // sampleValueNormalizer compares mapped values whose drivers scan them

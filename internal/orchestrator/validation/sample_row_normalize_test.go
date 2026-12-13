@@ -144,3 +144,45 @@ func TestSampleTargetKeyValuesForMixedPostgresKey(t *testing.T) {
 		t.Fatalf("unexpected adapted keys %v, input %v", got, keys)
 	}
 }
+
+// TestSQLServerGUIDSampleText pins #767: a SQL Server target scans a
+// uniqueidentifier as 16 mixed-endian bytes, which must compare equal to the
+// UUID text read from a PostgreSQL uuid (or converted SQL Server) source.
+func TestSQLServerGUIDSampleText(t *testing.T) {
+	wire := []byte{0xFF, 0x19, 0x96, 0x6F, 0x86, 0x8B, 0x11, 0xD0,
+		0xB4, 0x2D, 0x00, 0xC0, 0x4F, 0xC9, 0x64, 0xFF}
+	changed := bytes.Clone(wire)
+	changed[15] = 0x00
+	digest := func(normalize sampleNormalizer, typ string, value any, endpoint string) []byte {
+		if normalize != nil {
+			value = normalize(source.Column{DataType: typ}, value, endpoint, nil)
+		}
+		h := sha256.New()
+		if err := (CanonicalEncoder{}).WriteValue(h, value); err != nil {
+			t.Fatal(err)
+		}
+		return h.Sum(nil)
+	}
+	const text = "6f9619ff-8b86-d011-b42d-00c04fc964ff"
+	for _, tc := range []struct {
+		name, src, typ string
+		target         any
+		match          bool
+	}{
+		{"postgres uuid", "postgres", "uuid", wire, true},
+		{"sql server guid", "mssql", "uniqueidentifier", wire, true},
+		{"changed guid", "postgres", "uuid", changed, false},
+		{"binary column untouched", "postgres", "bytea", wire, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			normalize := withSQLServerGUIDText("mssql", sampleValueNormalizer(tc.src, "mssql"))
+			got := bytes.Equal(digest(normalize, tc.typ, text, tc.src), digest(normalize, tc.typ, tc.target, "mssql"))
+			if got != tc.match {
+				t.Fatalf("digests match = %v, want %v", got, tc.match)
+			}
+		})
+	}
+	if withSQLServerGUIDText("postgres", nil) != nil {
+		t.Fatal("non-SQL Server targets should keep their normalizer unchanged")
+	}
+}
