@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/johndauphine/dmt/v5/internal/driver"
+	"math"
 	"math/big"
 	"slices"
 	"strconv"
@@ -516,8 +517,8 @@ type sampleDecimal string
 
 // normalizePostgresSQLiteValue gives mapped booleans and decimals a common
 // representation. SQLite reads NUMERIC affinity as INTEGER or REAL. Compare
-// decimal text exactly against the stored integer or the shortest round-trip
-// spelling of the stored float, without rounding the PostgreSQL value.
+// decimal text exactly against the stored integer or float, without rounding
+// the PostgreSQL value. See sqliteRealDecimal for how a REAL is spelled.
 func normalizePostgresSQLiteValue(dataType string, value any, sqlite bool) any {
 	switch strings.ToLower(dataType) {
 	case "bool", "boolean":
@@ -540,7 +541,7 @@ func normalizePostgresSQLiteValue(dataType string, value any, sqlite bool) any {
 		case int64:
 			decimal = strconv.FormatInt(v, 10)
 		case float64:
-			decimal = strconv.FormatFloat(v, 'g', -1, 64)
+			decimal = sqliteRealDecimal(v)
 		default:
 			return value
 		}
@@ -549,6 +550,19 @@ func normalizePostgresSQLiteValue(dataType string, value any, sqlite bool) any {
 		}
 	}
 	return value
+}
+
+// sqliteRealDecimal spells a SQLite REAL as the decimal it stands for.
+// Integral floats use their exact binary value: the shortest round-trip
+// spelling of 2^63 is 9223372036854776000, which would accept a source that
+// lost 192 units and reject the exact 9223372036854775808 (#749). Fractional
+// floats keep the shortest spelling so 12.34 still matches its REAL.
+func sqliteRealDecimal(v float64) string {
+	if !math.IsInf(v, 0) && !math.IsNaN(v) && v == math.Trunc(v) {
+		exact, _ := new(big.Float).SetFloat64(v).Int(nil)
+		return exact.String()
+	}
+	return strconv.FormatFloat(v, 'g', -1, 64)
 }
 
 // normalize applies the endpoint's transfer value converters to vals, which
