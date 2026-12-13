@@ -118,6 +118,13 @@ func Execute(
 		}
 	}
 
+	mysqlToClickHouse := srcPool.DBType() == "mysql" && tgtPool.DBType() == "clickhouse"
+	tupleKeyset := driver.TupleKeysetRoutable(&job.Table, srcPool.DBType())
+	if mysqlToClickHouse && tupleKeyset &&
+		(resumeLastPK != nil || len(resumeCompositeRanges) > 0 || decodeCompositeTuple(resumeCompositeRangeState) != nil) {
+		return nil, fmt.Errorf("ClickHouse cannot safely replay a partial tuple-keyset transfer for %s; restart the migration", job.Table.FullName())
+	}
+
 	// A strict-consistency transfer is one stable table view, not merely a
 	// different table hint. Start and pin the source transaction before any
 	// target preparation so an unsupported source fails without truncating data.
@@ -204,7 +211,7 @@ func Execute(
 					if rr.complete || rr.lastPK == nil {
 						continue
 					}
-					if err := cleanupPartialData(ctx, tgtPool, cfg.Target.Schema, job.Table.Name, job.Table.PrimaryKey[0], rr.lastPK, rr.maxPK, mysqlBooleanKey); err != nil {
+					if err := cleanupPartialData(ctx, tgtPool, cfg.Target.Schema, job.Table.Name, job.Table.PrimaryKey[0], rr, mysqlBooleanKey); err != nil {
 						return nil, fmt.Errorf("resume cleanup for %s: %w", job.Table.Name, err)
 					}
 				}
@@ -213,7 +220,7 @@ func Execute(
 				if job.Partition != nil {
 					maxPK = job.Partition.MaxPK
 				}
-				if err := cleanupPartialData(ctx, tgtPool, cfg.Target.Schema, job.Table.Name, job.Table.PrimaryKey[0], resumeLastPK, maxPK, mysqlBooleanKey); err != nil {
+				if err := cleanupPartialData(ctx, tgtPool, cfg.Target.Schema, job.Table.Name, job.Table.PrimaryKey[0], resumeRange{lastPK: resumeLastPK, maxPK: maxPK}, mysqlBooleanKey); err != nil {
 					return nil, fmt.Errorf("resume cleanup for %s: %w", job.Table.Name, err)
 				}
 			}
@@ -264,13 +271,8 @@ func Execute(
 	// restored from the range_state column (the legacy last_pk column
 	// round-trips through float64 and would lose BIGINT precision).
 	srcDialect := driver.GetDialect(srcPool.DBType())
-	mysqlToClickHouse := srcPool.DBType() == "mysql" && tgtPool.DBType() == "clickhouse"
-	if driver.TupleKeysetRoutable(&job.Table, srcPool.DBType()) &&
+	if tupleKeyset &&
 		(mysqlToClickHouse || !convertersTouchPK(srcDialect, cols, colTypes, tgtPool.DBType(), job.Table.PrimaryKey)) {
-		if mysqlToClickHouse && (job.IsResume || job.ReplayPossible) &&
-			(resumeLastPK != nil || len(resumeCompositeRanges) > 0) {
-			return nil, fmt.Errorf("ClickHouse cannot safely replay a partial tuple-keyset transfer for %s; restart the migration", job.Table.FullName())
-		}
 		// Strict tuple ranges additionally require a strategy that supplies
 		// tuple-safe worker queryers. Ineligible strategies or leading values fall
 		// through to the current single-reader tuple path without changing it.

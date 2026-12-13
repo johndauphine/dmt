@@ -80,6 +80,11 @@ jobs:
       - name: Build dmt
         run: make build
 
+      - name: Verify MySQL boolean checkpoint cleanup on PostgreSQL
+        env:
+          PG_REQUIRED: "1"
+        run: go test ./internal/transfer -run '^TestExecuteMySQLBooleanResumeCleanupPostgres$' -count=1
+
       - name: Install mssql-tools (sqlcmd) + PG client
         # mssql-tools18 ships sqlcmd that's compatible with all SQL
         # Server 2017+ images. The PG client comes with ubuntu-latest.

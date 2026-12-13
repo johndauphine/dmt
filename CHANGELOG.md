@@ -26,8 +26,10 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - MySQL boolean primary keys keep numeric checkpoints and resume into
-  PostgreSQL BOOLEAN or integer targets (#761). MySQL text and decimal
-  keys retain tuple pagination when writing to ClickHouse (#760).
+  PostgreSQL BOOLEAN or integer targets, including inclusive replay bounds
+  (#761). MySQL text and decimal keys retain tuple pagination when writing
+  to ClickHouse, with partial tuple replay rejected before target changes
+  (#760).
 - Cross-engine transfer and sampling preserve MySQL empty binary values when
   writing to PostgreSQL and handle MySQL booleans and MySQL-to-ClickHouse text
   and decimals. ClickHouse-to-MySQL create plans retain decimal precision

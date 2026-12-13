@@ -84,10 +84,14 @@ func cleanupPartitionDataGeneric(ctx context.Context, tgtPool pool.TargetPool, s
 	return err
 }
 
-// cleanupPartialData removes rows beyond the saved lastPK for chunk-level resume
-func cleanupPartialData(ctx context.Context, tgtPool pool.TargetPool, schema, tableName, pkCol string, lastPK any, maxPK any, mysqlBoolean bool) error {
+// cleanupPartialData removes rows the reader will replay from the restored range.
+func cleanupPartialData(ctx context.Context, tgtPool pool.TargetPool, schema, tableName, pkCol string, bounds resumeRange, mysqlBoolean bool) error {
 	var deleteQuery string
 	var args []any
+	lowerOp := ">"
+	if bounds.lastPKInclusive {
+		lowerOp = ">="
+	}
 
 	switch tgtPool.DBType() {
 	case "postgres":
@@ -95,48 +99,48 @@ func cleanupPartialData(ctx context.Context, tgtPool pool.TargetPool, schema, ta
 		sanitizedPK := postgresCleanupKey(pkCol, mysqlBoolean)
 		sanitizedTable := target.SanitizePGIdentifier(tableName)
 
-		if maxPK != nil {
-			deleteQuery = fmt.Sprintf(`DELETE FROM %s.%q WHERE %s > $1 AND %s <= $2`,
-				schema, sanitizedTable, sanitizedPK, sanitizedPK)
-			args = []any{lastPK, maxPK}
+		if bounds.maxPK != nil {
+			deleteQuery = fmt.Sprintf(`DELETE FROM %s.%q WHERE %s %s $1 AND %s <= $2`,
+				schema, sanitizedTable, sanitizedPK, lowerOp, sanitizedPK)
+			args = []any{bounds.lastPK, bounds.maxPK}
 		} else {
-			deleteQuery = fmt.Sprintf(`DELETE FROM %s.%q WHERE %s > $1`,
-				schema, sanitizedTable, sanitizedPK)
-			args = []any{lastPK}
+			deleteQuery = fmt.Sprintf(`DELETE FROM %s.%q WHERE %s %s $1`,
+				schema, sanitizedTable, sanitizedPK, lowerOp)
+			args = []any{bounds.lastPK}
 		}
 	case "mysql":
 		// MySQL target - use backtick identifiers and ? positional parameters
-		if maxPK != nil {
-			deleteQuery = fmt.Sprintf("DELETE FROM `%s`.`%s` WHERE `%s` > ? AND `%s` <= ?",
-				schema, tableName, pkCol, pkCol)
-			args = []any{lastPK, maxPK}
+		if bounds.maxPK != nil {
+			deleteQuery = fmt.Sprintf("DELETE FROM `%s`.`%s` WHERE `%s` %s ? AND `%s` <= ?",
+				schema, tableName, pkCol, lowerOp, pkCol)
+			args = []any{bounds.lastPK, bounds.maxPK}
 		} else {
-			deleteQuery = fmt.Sprintf("DELETE FROM `%s`.`%s` WHERE `%s` > ?",
-				schema, tableName, pkCol)
-			args = []any{lastPK}
+			deleteQuery = fmt.Sprintf("DELETE FROM `%s`.`%s` WHERE `%s` %s ?",
+				schema, tableName, pkCol, lowerOp)
+			args = []any{bounds.lastPK}
 		}
 	case "sqlite":
 		// SQLite target - double-quoted identifiers, ? placeholders, no
 		// schema qualification.
-		if maxPK != nil {
-			deleteQuery = fmt.Sprintf(`DELETE FROM "%s" WHERE "%s" > ? AND "%s" <= ?`,
-				tableName, pkCol, pkCol)
-			args = []any{lastPK, maxPK}
+		if bounds.maxPK != nil {
+			deleteQuery = fmt.Sprintf(`DELETE FROM "%s" WHERE "%s" %s ? AND "%s" <= ?`,
+				tableName, pkCol, lowerOp, pkCol)
+			args = []any{bounds.lastPK, bounds.maxPK}
 		} else {
-			deleteQuery = fmt.Sprintf(`DELETE FROM "%s" WHERE "%s" > ?`,
-				tableName, pkCol)
-			args = []any{lastPK}
+			deleteQuery = fmt.Sprintf(`DELETE FROM "%s" WHERE "%s" %s ?`,
+				tableName, pkCol, lowerOp)
+			args = []any{bounds.lastPK}
 		}
 	case "mssql":
 		// SQL Server target
-		if maxPK != nil {
-			deleteQuery = fmt.Sprintf(`DELETE FROM [%s].[%s] WHERE [%s] > @p1 AND [%s] <= @p2`,
-				schema, tableName, pkCol, pkCol)
-			args = []any{sql.Named("p1", lastPK), sql.Named("p2", maxPK)}
+		if bounds.maxPK != nil {
+			deleteQuery = fmt.Sprintf(`DELETE FROM [%s].[%s] WHERE [%s] %s @p1 AND [%s] <= @p2`,
+				schema, tableName, pkCol, lowerOp, pkCol)
+			args = []any{sql.Named("p1", bounds.lastPK), sql.Named("p2", bounds.maxPK)}
 		} else {
-			deleteQuery = fmt.Sprintf(`DELETE FROM [%s].[%s] WHERE [%s] > @p1`,
-				schema, tableName, pkCol)
-			args = []any{sql.Named("p1", lastPK)}
+			deleteQuery = fmt.Sprintf(`DELETE FROM [%s].[%s] WHERE [%s] %s @p1`,
+				schema, tableName, pkCol, lowerOp)
+			args = []any{sql.Named("p1", bounds.lastPK)}
 		}
 	default:
 		return unsupportedKeysetCleanupError(tgtPool.DBType())
@@ -147,7 +151,7 @@ func cleanupPartialData(ctx context.Context, tgtPool pool.TargetPool, schema, ta
 		return err
 	}
 	if rowsAffected > 0 {
-		logging.Debug("Removed %d stale rows from %s beyond pk=%v", rowsAffected, tableName, lastPK)
+		logging.Debug("Removed %d stale rows from %s beyond pk=%v", rowsAffected, tableName, bounds.lastPK)
 	}
 	return nil
 }
