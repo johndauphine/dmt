@@ -288,6 +288,18 @@ func (o *Orchestrator) Run(ctx context.Context) (runErr error) {
 		return err
 	}
 
+	// Size unconstrained decimals from the source data before the first
+	// target change, so a value the target cannot hold stops the run with
+	// the target untouched (#771). Only drop_recreate creates tables.
+	if o.targetMode.ModeName() == "drop_recreate" {
+		if err := fitUnconstrainedDecimals(ctx, snapshotPlanningPool(o.sourcePool, strictEpoch),
+			o.config.Source.Type, o.config.Target.Type, tables); err != nil {
+			o.state.CompleteRun(runID, "failed", err.Error())
+			o.notifyFailure(runID, err, time.Since(startTime))
+			return err
+		}
+	}
+
 	// Create target schema and tables
 	o.setPhase("creating_tables")
 	if err := o.targetPool.CreateSchema(ctx, o.config.Target.Schema); err != nil {

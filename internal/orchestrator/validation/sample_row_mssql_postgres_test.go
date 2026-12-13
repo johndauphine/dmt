@@ -9,11 +9,12 @@ import (
 	"github.com/johndauphine/dmt/v5/internal/source"
 )
 
-// TestSQLServerPostgresTemporalSampling pins #769 and the #768 policy: TIME
+// TestSQLServerPostgresSampling pins #769 and the #768 policy: TIME
 // values compare by time of day across go-mssqldb's time.Time and pgx's text,
 // and SQL Server values going to PostgreSQL compare at microseconds because
-// that is what the transfer stores. Changed values must still fail.
-func TestSQLServerPostgresTemporalSampling(t *testing.T) {
+// that is what the transfer stores. Decimals compare by exact value (#771).
+// Changed values must still fail.
+func TestSQLServerPostgresSampling(t *testing.T) {
 	clock := func(h, m, s, ns int) time.Time { return time.Date(1, 1, 1, h, m, s, ns, time.UTC) }
 	ist := time.FixedZone("+05:30", 5*3600+1800)
 	for _, tc := range []struct {
@@ -40,6 +41,14 @@ func TestSQLServerPostgresTemporalSampling(t *testing.T) {
 		{"reverse timestamp exact", "postgres", "mssql", "timestamp without time zone",
 			time.Date(2024, 2, 29, 23, 59, 59, 123456000, time.UTC), time.Date(2024, 2, 29, 23, 59, 59, 123456100, time.UTC), false},
 		{"time with time zone untouched", "postgres", "mssql", "time with time zone", "12:34:56+00", clock(12, 34, 56, 0), false},
+		// Decimals compare by exact value (#771): SQL Server pads to the scale.
+		{"numeric padded to scale", "postgres", "mssql", "numeric", "1.5", []byte("1.50000000000000000000"), true},
+		{"numeric without leading zero", "postgres", "mssql", "numeric", "-0.00000000000000000001", []byte("-.00000000000000000001"), true},
+		{"numeric integer part", "postgres", "mssql", "numeric", "123456789012345678901234567", []byte("123456789012345678901234567.00000000000"), true},
+		{"numeric changed in last digit", "postgres", "mssql", "numeric", "1.5", []byte("1.50000000000000000001"), false},
+		{"numeric sign lost", "postgres", "mssql", "numeric", "-7", []byte("7.00000000000"), false},
+		{"decimal reverse", "mssql", "postgres", "decimal", []byte("12.30"), "12.3", true},
+		{"decimal reverse changed", "mssql", "postgres", "decimal", []byte("12.30"), "12.31", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			normalize := sampleValueNormalizer(tc.src, tc.tgt)
