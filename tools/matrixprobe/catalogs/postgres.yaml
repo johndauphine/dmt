@@ -1,0 +1,32 @@
+# PostgreSQL source types for the engine-matrix probe. See mssql.yaml for the
+# format. setup statements run once in the source database before the tables.
+engine: postgres
+setup:
+  - "CREATE TYPE probe_mood AS ENUM ('sad', 'ok', 'happy')"
+tables:
+  - {name: t_smallint, type: smallint, kind: int, values: ["-32768", "32767", "0", "NULL"]}
+  - {name: t_integer, type: integer, kind: int, values: ["-2147483648", "2147483647", "0", "NULL"]}
+  - {name: t_bigint, type: bigint, kind: int, values: ["-9223372036854775808", "9223372036854775807", "0", "NULL"]}
+  - {name: t_bool, type: boolean, kind: bool, values: ["true", "false", "NULL"]}
+  - {name: t_numeric, type: "numeric(20,4)", kind: decimal, values: ["12.3400", "-0.0001", "9999999999999999.9999", "NULL"]}
+  - {name: t_numeric_unconstrained, type: numeric, kind: decimal, values: ["12.345678901234567890", "0", "-1e-20", "NULL"]}
+  - {name: t_numeric_wide, type: "numeric(50,10)", kind: decimal, values: ["1234567890123456789012345678901234567890.0123456789", "1.5", "NULL"]}
+  - {name: t_real, type: real, kind: real, values: ["0.1", "3.4e38", "-2.5", "NULL"]}
+  - {name: t_double, type: "double precision", kind: float, values: ["0.1", "1e308", "-2.5", "NULL"]}
+  - {name: t_date, type: date, kind: date, values: ["'2024-02-29'", "'0001-01-01'", "'9999-12-31'", "NULL"]}
+  - {name: t_time, type: time, kind: time, values: ["'23:59:59.999999'", "'00:00:00'", "'12:34:56.5'", "NULL"]}
+  - {name: t_timetz, type: timetz, kind: other, values: ["'12:34:56+05:30'", "'00:00:00+00'", "NULL"]}
+  - {name: t_timestamp, type: "timestamp(6)", kind: timestamp, values: ["'2024-02-29 23:59:59.123456'", "'0001-01-01'", "'9999-12-31 23:59:59.999999'", "NULL"]}
+  - {name: t_timestamptz, type: timestamptz, kind: timestamptz, values: ["'2024-02-29 23:59:59.123456+05:30'", "'2000-01-01 00:00:00-08'", "'1970-01-01 00:00:00+00'", "NULL"]}
+  - {name: t_interval, type: interval, kind: other, values: ["'1 day 02:03:04'", "'0'", "'-1 year'", "NULL"]}
+  - {name: t_char, type: "char(10)", kind: text, values: ["'ab'", "''", "'0123456789'", "NULL"]}
+  - {name: t_varchar, type: "varchar(50)", kind: text, values: ["'hello'", "''", "' trailing  '", "NULL"]}
+  - {name: t_varchar_unbounded, type: varchar, kind: text, values: ["'héllo 汉字'", "repeat('z', 9000)", "NULL"]}
+  - {name: t_text, type: text, kind: text, values: ["'héllo 汉字 🎉'", "''", "repeat('x', 5000)", "NULL"]}
+  - {name: t_bytea, type: bytea, kind: bytes, values: ["'\\x00ff10'", "'\\x'", "'\\x41424344'", "NULL"]}
+  - {name: t_uuid, type: uuid, kind: uuid, values: ["'6f9619ff-8b86-d011-b42d-00c04fc964ff'", "'00000000-0000-0000-0000-000000000000'", "NULL"]}
+  - {name: t_json, type: json, kind: json, values: ["'{\"b\": 1, \"a\": [1, 2]}'", "'[]'", "NULL"]}
+  - {name: t_jsonb, type: jsonb, kind: json, values: ["'{\"a\": 1}'", "'\"é\"'", "NULL"]}
+  - {name: t_enum, type: probe_mood, kind: text, values: ["'happy'", "'sad'", "NULL"]}
+  - {name: t_int_array, type: "integer[]", kind: other, values: ["'{1,2,3}'", "'{}'", "NULL"]}
+  - {name: t_inet, type: inet, kind: text, values: ["'192.168.0.1'", "'::1'", "NULL"]}

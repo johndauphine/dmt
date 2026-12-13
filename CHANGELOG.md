@@ -11,6 +11,12 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Engine matrix probe (`tools/matrixprobe`, `make matrix-probe`): migrates one
+  table per source type between every pair of SQL Server, PostgreSQL, MySQL
+  and ClickHouse servers, then compares every value with its own rules,
+  independent of dmt's sample validation. It reports each type's target type
+  and outcome, from silent loss through refusal to pass. See
+  `docs/MATRIX_PROBE.md`.
 - WebUI: accessibility pass to WCAG 2.1 AA (#598). Keyboard: a skip link past
   the sidebar, and the command palette and config picker are now real modal
   dialogs that trap Tab, close on Escape, and restore focus to their opener —
