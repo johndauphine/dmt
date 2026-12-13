@@ -57,12 +57,17 @@ func TestSMTDDLBoundaryHasNoLocalRendererEscapeHatch(t *testing.T) {
 		"strings.NewReplacer",
 		".Replace(w.cat.DDL.CreatePrimaryKey)",
 	})
-	assertFunctionContains(t, writerPath, "func (w *Writer) CreateTableWithOptions", "driver.PlanCreateTable(req)")
-	assertFunctionContainsNone(t, writerPath, "func (w *Writer) CreateTableWithOptions", []string{
-		"typeddl.",
-		"strings.NewReplacer",
-		"GenerateTableDDL",
-	})
+	// CreateTableWithOptions executes exactly what PlanCreateTableDDL renders,
+	// and that renders only through SMT (drop_recreate's preflight, #770).
+	assertFunctionContains(t, writerPath, "func (w *Writer) CreateTableWithOptions", "w.PlanCreateTableDDL(t, targetSchema, opts)")
+	assertFunctionContains(t, writerPath, "func (w *Writer) PlanCreateTableDDL", "driver.PlanCreateTable(req)")
+	for _, signature := range []string{"func (w *Writer) CreateTableWithOptions", "func (w *Writer) PlanCreateTableDDL"} {
+		assertFunctionContainsNone(t, writerPath, signature, []string{
+			"typeddl.",
+			"strings.NewReplacer",
+			"GenerateTableDDL",
+		})
+	}
 	assertFunctionContains(t, writerPath, "func (w *Writer) CreateIndex", "driver.PlanFinalizationDDL")
 	assertFunctionContainsNone(t, writerPath, "func (w *Writer) CreateIndex", []string{
 		"typeddl.",
