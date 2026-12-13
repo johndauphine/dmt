@@ -32,7 +32,7 @@ func cleanupPartitionData(ctx context.Context, pgPool *pgxpool.Pool, schema stri
 }
 
 // cleanupPartitionDataGeneric removes partition data using the appropriate pool interface
-func cleanupPartitionDataGeneric(ctx context.Context, tgtPool pool.TargetPool, schema string, job *Job) error {
+func cleanupPartitionDataGeneric(ctx context.Context, tgtPool pool.TargetPool, schema string, job *Job, mysqlBoolean bool) error {
 	if job.Partition == nil || job.Partition.MinPK == nil {
 		return nil
 	}
@@ -46,10 +46,10 @@ func cleanupPartitionDataGeneric(ctx context.Context, tgtPool pool.TargetPool, s
 	switch tgtPool.DBType() {
 	case "postgres":
 		// PostgreSQL target - sanitize identifiers and use $N parameters
-		sanitizedPK := target.SanitizePGIdentifier(pkCol)
+		sanitizedPK := postgresCleanupKey(pkCol, mysqlBoolean)
 		sanitizedTable := target.SanitizePGIdentifier(job.Table.Name)
 		query = fmt.Sprintf(
-			`DELETE FROM %s.%q WHERE %q >= $1 AND %q <= $2`,
+			`DELETE FROM %s.%q WHERE %s >= $1 AND %s <= $2`,
 			schema, sanitizedTable, sanitizedPK, sanitizedPK,
 		)
 		args = []any{job.Partition.MinPK, job.Partition.MaxPK}
@@ -85,22 +85,22 @@ func cleanupPartitionDataGeneric(ctx context.Context, tgtPool pool.TargetPool, s
 }
 
 // cleanupPartialData removes rows beyond the saved lastPK for chunk-level resume
-func cleanupPartialData(ctx context.Context, tgtPool pool.TargetPool, schema, tableName, pkCol string, lastPK any, maxPK any) error {
+func cleanupPartialData(ctx context.Context, tgtPool pool.TargetPool, schema, tableName, pkCol string, lastPK any, maxPK any, mysqlBoolean bool) error {
 	var deleteQuery string
 	var args []any
 
 	switch tgtPool.DBType() {
 	case "postgres":
 		// PostgreSQL target - sanitize identifiers
-		sanitizedPK := target.SanitizePGIdentifier(pkCol)
+		sanitizedPK := postgresCleanupKey(pkCol, mysqlBoolean)
 		sanitizedTable := target.SanitizePGIdentifier(tableName)
 
 		if maxPK != nil {
-			deleteQuery = fmt.Sprintf(`DELETE FROM %s.%q WHERE %q > $1 AND %q <= $2`,
+			deleteQuery = fmt.Sprintf(`DELETE FROM %s.%q WHERE %s > $1 AND %s <= $2`,
 				schema, sanitizedTable, sanitizedPK, sanitizedPK)
 			args = []any{lastPK, maxPK}
 		} else {
-			deleteQuery = fmt.Sprintf(`DELETE FROM %s.%q WHERE %q > $1`,
+			deleteQuery = fmt.Sprintf(`DELETE FROM %s.%q WHERE %s > $1`,
 				schema, sanitizedTable, sanitizedPK)
 			args = []any{lastPK}
 		}
@@ -246,4 +246,28 @@ func isTableNotFoundError(err error) bool {
 		return true
 	}
 	return false
+}
+
+// Interpret old checkpoints written after the MySQL boolean converter.
+func mysqlBooleanCursor(value any) any {
+	if flag, ok := value.(bool); ok {
+		if flag {
+			return int64(1)
+		}
+		return int64(0)
+	}
+	if n, ok := parseNumericPK(value); ok {
+		return n
+	}
+	return value
+}
+
+func postgresCleanupKey(column string, mysqlBoolean bool) string {
+	q := fmt.Sprintf("%q", target.SanitizePGIdentifier(column))
+	if !mysqlBoolean {
+		return q
+	}
+	// Generated BOOLEAN and existing integer targets both compare in the
+	// original MySQL key space. Restrict this to TINYINT(1) keys.
+	return fmt.Sprintf("CASE %[1]s::text WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE %[1]s::text::bigint END", q)
 }

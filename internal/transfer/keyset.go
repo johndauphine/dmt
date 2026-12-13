@@ -396,7 +396,8 @@ func (p *keysetProducer) readRange(ctx context.Context, queryer sourceQueryer, e
 
 		// Time the scan
 		scanStart := time.Now()
-		chunk, chunkBytes, err := scanRows(rows, p.numCols, p.valueConvs, p.convIdx)
+		var rawKey [1]any
+		chunk, chunkBytes, err := scanRowsWithCursor(rows, p.numCols, p.valueConvs, p.convIdx, []int{p.pkIdx}, rawKey[:])
 		rows.Close()
 		scanTime := time.Since(scanStart)
 		if err != nil {
@@ -428,7 +429,7 @@ func (p *keysetProducer) readRange(ctx context.Context, queryer sourceQueryer, e
 			logging.Debug("Range[%d]: chunk #%d read %d rows (query=%v, scan=%v)", rangeID, seq, len(chunk), queryTime, scanTime)
 		}
 		// Update lastPK for next iteration
-		lastPK = chunk[len(chunk)-1][p.pkIdx]
+		lastPK = rawKey[0]
 		inclusiveLowerBound = false
 
 		var sendStart time.Time

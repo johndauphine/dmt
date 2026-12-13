@@ -30,6 +30,12 @@ const (
 // used to charge the shared in-flight memory budget (#617) against actual
 // row sizes rather than a static estimate.
 func scanRows(rows *sql.Rows, numCols int, convs []func(any) any, convIdx []int) ([][]any, int64, error) {
+	return scanRowsWithCursor(rows, numCols, convs, convIdx, nil, nil)
+}
+
+// scanRowsWithCursor copies the final row's source keys before applying
+// converters. The caller supplies matching cursor indexes and storage.
+func scanRowsWithCursor(rows *sql.Rows, numCols int, convs []func(any) any, convIdx, cursorIndexes []int, cursor []any) ([][]any, int64, error) {
 	// Result slice grows as needed; we primarily optimize by reusing the pointers slice per row.
 	var result [][]any
 	var bytes int64
@@ -48,6 +54,9 @@ func scanRows(rows *sql.Rows, numCols int, convs []func(any) any, convIdx []int)
 			return nil, 0, err
 		}
 
+		for i, column := range cursorIndexes {
+			cursor[i] = row[column]
+		}
 		for _, i := range convIdx {
 			row[i] = convs[i](row[i])
 		}
