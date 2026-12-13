@@ -113,7 +113,7 @@ func TestExecuteMySQLBooleanResumeCleanupPostgres(t *testing.T) {
 						t.Fatalf("replayed flags = %#v, total rows = %d; want only true replayed", target.flags, stats.Rows)
 					}
 
-					rows, err := db.QueryContext(ctx, "SELECT flag::text FROM "+fq+" ORDER BY flag")
+					rows, err := db.QueryContext(ctx, "SELECT flag::text FROM "+fq+" AS target_flags ORDER BY target_flags.flag")
 					if err != nil {
 						t.Fatal(err)
 					}
