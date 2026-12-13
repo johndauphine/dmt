@@ -43,5 +43,4 @@ The [hosted integration workflow](../.github/workflows/integration.yml) covers P
 
 ## Deferred issues
 
-- [#750](https://github.com/johndauphine/dmt/issues/750) PostgreSQL NUMERIC values mapped to SQLite TEXT can fail sampling despite exact equality.
 - [#759](https://github.com/johndauphine/dmt/issues/759) Native Windows tests can fail cleaning up a read-only schema-evolution audit file.

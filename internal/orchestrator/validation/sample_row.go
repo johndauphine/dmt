@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/johndauphine/dmt/v5/internal/driver"
 	"math"
@@ -103,7 +104,7 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 	var missing, mismatched, queryErrors, disappeared int
 	var findings []Finding
 	for _, pk := range pks {
-		srcDigest, srcFound, err := fetchRowDigest(ctx, src, table, cols, pkCols, pk, normalize)
+		srcVals, srcFound, err := fetchRowValues(ctx, src, table, cols, pkCols, pk)
 		if err != nil {
 			queryErrors++
 			findings = append(findings, Finding{
@@ -117,7 +118,7 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 		// The target stores the transfer's normalized key values, so look the
 		// row up by those rather than by the raw source representation.
 		targetKeys := sampleTargetKeyValues(src.normalize(table, pkCols, pk), integerKeys)
-		tgtDigest, tgtFound, err := fetchRowDigest(ctx, tgt, table, cols, pkCols, targetKeys, normalize)
+		tgtVals, tgtFound, err := fetchRowValues(ctx, tgt, table, cols, pkCols, targetKeys)
 		if err != nil {
 			queryErrors++
 			findings = append(findings, Finding{
@@ -143,6 +144,18 @@ func (s SampleRow) Run(ctx context.Context, src, tgt Endpoint, table source.Tabl
 				Table:    table.Name,
 				Severity: "error",
 				Detail:   fmt.Sprintf("PK %v exists in source but not target", pk),
+			})
+			continue
+		}
+		srcDigest, srcErr := rowDigest(table, cols, srcVals, tgtVals, normalizeDriver(src.Driver), normalize)
+		tgtDigest, tgtErr := rowDigest(table, cols, tgtVals, srcVals, normalizeDriver(tgt.Driver), normalize)
+		if err := errors.Join(srcErr, tgtErr); err != nil {
+			queryErrors++
+			findings = append(findings, Finding{
+				Pass:     "sample_row",
+				Table:    table.Name,
+				Severity: "error",
+				Detail:   fmt.Sprintf("hashing PK %v failed: %v", pk, err),
 			})
 			continue
 		}
@@ -309,12 +322,12 @@ func sampleTargetKeyValues(keys []any, integerKeys []int) []any {
 	return out
 }
 
-// fetchRowDigest pulls one row by PK from the endpoint and returns
-// the SHA-256 of its canonicalized contents (or found=false if no
+// fetchRowValues pulls one row by PK from the endpoint, with the
+// endpoint's transfer value converters applied (or found=false if no
 // row matches). Used by both source and target sides of the
 // sample-row comparison.
-func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
-	cols, pkCols []string, pkValues []any, normalize sampleNormalizer) (digest []byte, found bool, err error) {
+func fetchRowValues(ctx context.Context, ep Endpoint, table source.Table,
+	cols, pkCols []string, pkValues []any) (vals []any, found bool, err error) {
 	if ep.DB == nil {
 		return nil, false, fmt.Errorf("no DB connection")
 	}
@@ -363,23 +376,30 @@ func fetchRowDigest(ctx context.Context, ep Endpoint, table source.Table,
 		}
 		return nil, false, fmt.Errorf("scan: %w", err)
 	}
+	return ep.normalize(table, cols, scanVals), true, nil
+}
 
-	scanVals = ep.normalize(table, cols, scanVals)
+// rowDigest returns the SHA-256 of one endpoint's canonicalized row. peers
+// holds the other endpoint's values for the same columns, so a normalizer can
+// pick a representation both sides share.
+func rowDigest(table source.Table, cols []string, vals, peers []any, endpoint string, normalize sampleNormalizer) ([]byte, error) {
 	h := sha256.New()
 	enc := CanonicalEncoder{}
 	for i := range cols {
-		value := scanVals[i]
+		value := vals[i]
 		if normalize != nil {
-			value = normalize(table.Columns[i], value, driver)
+			value = normalize(table.Columns[i], value, endpoint, peers[i])
 		}
 		if err := enc.WriteValue(h, value); err != nil {
-			return nil, true, fmt.Errorf("canonicalize column %s: %w", cols[i], err)
+			return nil, fmt.Errorf("canonicalize column %s: %w", cols[i], err)
 		}
 	}
-	return h.Sum(nil), true, nil
+	return h.Sum(nil), nil
 }
 
-type sampleNormalizer func(source.Column, any, string) any
+// sampleNormalizer maps one endpoint's scanned value to its comparison form.
+// peer is the other endpoint's value for the same column and row.
+type sampleNormalizer func(column source.Column, value any, endpoint string, peer any) any
 
 func sampleTableNormalizer(ctx context.Context, src, tgt Endpoint, table source.Table) (sampleNormalizer, error) {
 	sourceDriver, targetDriver := normalizeDriver(src.Driver), normalizeDriver(tgt.Driver)
@@ -391,10 +411,10 @@ func sampleTableNormalizer(ctx context.Context, src, tgt Endpoint, table source.
 	if err != nil || len(widths) == 0 {
 		return normalize, err
 	}
-	return func(col source.Column, value any, endpoint string) any {
+	return func(col source.Column, value any, endpoint string, peer any) any {
 		width := widths[col.Name]
 		if width == 0 {
-			return normalize(col, value, endpoint)
+			return normalize(col, value, endpoint, peer)
 		}
 		var data []byte
 		switch v := value.(type) {
@@ -453,11 +473,11 @@ func clickHouseCharWidths(ctx context.Context, tgt Endpoint, table source.Table)
 func sampleValueNormalizer(src, tgt string) sampleNormalizer {
 	switch {
 	case src == "postgres" && tgt == "sqlite":
-		return func(column source.Column, value any, endpoint string) any {
-			return normalizePostgresSQLiteValue(column.DataType, value, endpoint == "sqlite")
+		return func(column source.Column, value any, endpoint string, peer any) any {
+			return normalizePostgresSQLiteValue(column.DataType, value, endpoint == "sqlite", peer)
 		}
 	case src == "mysql" && tgt == "postgres":
-		return func(column source.Column, value any, endpoint string) any {
+		return func(column source.Column, value any, endpoint string, _ any) any {
 			if endpoint == "postgres" && driver.ValueConversionType(src, column) == "tinyint(1)" {
 				if n, ok := value.(int64); ok && (n == 0 || n == 1) {
 					return n == 1
@@ -466,7 +486,7 @@ func sampleValueNormalizer(src, tgt string) sampleNormalizer {
 			return value
 		}
 	case src == "postgres" && tgt == "mysql":
-		return func(column source.Column, value any, endpoint string) any {
+		return func(column source.Column, value any, endpoint string, _ any) any {
 			if endpoint == "mysql" && (column.DataType == "boolean" || column.DataType == "bool") {
 				if n, ok := value.(int64); ok && (n == 0 || n == 1) {
 					return n == 1
@@ -476,7 +496,7 @@ func sampleValueNormalizer(src, tgt string) sampleNormalizer {
 		}
 	case src == "clickhouse" && (tgt == "postgres" || tgt == "mysql"),
 		tgt == "clickhouse" && (src == "postgres" || src == "mysql"):
-		return func(column source.Column, value any, endpoint string) any {
+		return func(column source.Column, value any, endpoint string, _ any) any {
 			columnType := typemap.ToCanonical(typemap.ColumnInfo{
 				UDTName: column.DataType, DataType: column.FullDataType,
 			}, src)
@@ -519,7 +539,11 @@ type sampleDecimal string
 // representation. SQLite reads NUMERIC affinity as INTEGER or REAL. Compare
 // decimal text exactly against the stored integer or float, without rounding
 // the PostgreSQL value. See sqliteRealDecimal for how a REAL is spelled.
-func normalizePostgresSQLiteValue(dataType string, value any, sqlite bool) any {
+//
+// A column SQLite stores as TEXT (an existing table an upsert loads into)
+// keeps the decimal's text, so both sides compare as exact strings: 12.3400
+// matches only 12.3400, never 12.34 or the rational spelling 617/50 (#750).
+func normalizePostgresSQLiteValue(dataType string, value any, sqlite bool, peer any) any {
 	switch strings.ToLower(dataType) {
 	case "bool", "boolean":
 		if integer, ok := value.(int64); ok && (integer == 0 || integer == 1) {
@@ -529,12 +553,10 @@ func normalizePostgresSQLiteValue(dataType string, value any, sqlite bool) any {
 		var decimal string
 		switch v := value.(type) {
 		case string:
-			if sqlite {
-				return value
-			}
 			decimal = v
 		case []byte:
 			if sqlite {
+				// A BLOB is not a decimal, whatever its bytes spell.
 				return value
 			}
 			decimal = string(v)
@@ -544,6 +566,14 @@ func normalizePostgresSQLiteValue(dataType string, value any, sqlite bool) any {
 			decimal = sqliteRealDecimal(v)
 		default:
 			return value
+		}
+		// The text side is the SQLite value, or its PostgreSQL peer.
+		textSide := value
+		if !sqlite {
+			textSide = peer
+		}
+		if _, ok := textSide.(string); ok {
+			return decimal
 		}
 		if exact, ok := new(big.Rat).SetString(decimal); ok {
 			return sampleDecimal(exact.RatString())

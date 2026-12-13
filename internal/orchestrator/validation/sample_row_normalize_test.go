@@ -89,8 +89,8 @@ func TestNormalizePostgresSQLiteValue(t *testing.T) {
 		{"rounded integer", "numeric", "9007199254740993", float64(9007199254740992), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			src := normalizePostgresSQLiteValue(tc.dataType, tc.source, false)
-			tgt := normalizePostgresSQLiteValue(tc.dataType, tc.target, true)
+			src := normalizePostgresSQLiteValue(tc.dataType, tc.source, false, tc.target)
+			tgt := normalizePostgresSQLiteValue(tc.dataType, tc.target, true, tc.source)
 			if (src == tgt) != tc.match {
 				t.Fatalf("normalized %v and %v, want match=%v", src, tgt, tc.match)
 			}
@@ -120,9 +120,9 @@ func TestCrossEngineSampleDigests(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			normalize := sampleValueNormalizer(tc.src, tc.tgt)
-			digest := func(value any, endpoint string) []byte {
+			digest := func(value any, endpoint string, peer any) []byte {
 				if normalize != nil {
-					value = normalize(source.Column{DataType: tc.typ}, value, endpoint)
+					value = normalize(source.Column{DataType: tc.typ}, value, endpoint, peer)
 				}
 				h := sha256.New()
 				if err := (CanonicalEncoder{}).WriteValue(h, value); err != nil {
@@ -130,7 +130,7 @@ func TestCrossEngineSampleDigests(t *testing.T) {
 				}
 				return h.Sum(nil)
 			}
-			if got := bytes.Equal(digest(tc.from, tc.src), digest(tc.to, tc.tgt)); got != tc.match {
+			if got := bytes.Equal(digest(tc.from, tc.src, tc.to), digest(tc.to, tc.tgt, tc.from)); got != tc.match {
 				t.Fatalf("digests match = %v, want %v", got, tc.match)
 			}
 		})
