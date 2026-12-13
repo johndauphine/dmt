@@ -27,3 +27,27 @@ func TestScanKeepsSourceCursorBeforeConversion(t *testing.T) {
 		t.Fatal("legacy checkpoints must resume in the numeric key space")
 	}
 }
+
+func TestScanKeepsExactTupleBeforeConversion(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT CAST('a' AS BLOB), CAST('9007199254740993.1250' AS BLOB)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cursor := make([]any, 2)
+	convert := func(v any) any { return string(v.([]byte)) }
+	chunk, _, err := scanRowsWithCursor(rows, 2, []func(any) any{convert, convert}, []int{0, 1}, []int{0, 1}, cursor)
+	if err != nil || len(chunk) != 1 {
+		t.Fatalf("scan: %v, err=%v", chunk, err)
+	}
+	for i, want := range []string{"a", "9007199254740993.1250"} {
+		if chunk[0][i] != want || normalizeTupleValue(cursor[i], "mysql") != want {
+			t.Fatalf("column %d: payload=%v cursor=%v", i, chunk[0][i], cursor[i])
+		}
+	}
+}

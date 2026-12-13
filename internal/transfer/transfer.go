@@ -257,15 +257,20 @@ func Execute(
 	// tuple keyset instead of the slow ROW_NUMBER fallback (#616/#629) — but
 	// only on engines whose primary keys are unique (SupportsCompositeKeyset);
 	// on non-unique-key engines like ClickHouse a duplicate tuple split across
-	// a chunk boundary could be skipped, so those keep ROW_NUMBER. A
-	// ValueConverter on any PK column also forces ROW_NUMBER: the watermark is
-	// extracted after converters run, and a rewritten value may no longer
-	// match the source column (#629). The type-exact watermark tuple is
+	// a chunk boundary could be skipped, so those keep ROW_NUMBER.
+	// MySQL-to-ClickHouse converters only change the write payload. Its
+	// tuple cursor is captured from the source row before conversion.
+	// The type-exact watermark tuple is
 	// restored from the range_state column (the legacy last_pk column
 	// round-trips through float64 and would lose BIGINT precision).
 	srcDialect := driver.GetDialect(srcPool.DBType())
+	mysqlToClickHouse := srcPool.DBType() == "mysql" && tgtPool.DBType() == "clickhouse"
 	if driver.TupleKeysetRoutable(&job.Table, srcPool.DBType()) &&
-		!convertersTouchPK(srcDialect, cols, colTypes, tgtPool.DBType(), job.Table.PrimaryKey) {
+		(mysqlToClickHouse || !convertersTouchPK(srcDialect, cols, colTypes, tgtPool.DBType(), job.Table.PrimaryKey)) {
+		if mysqlToClickHouse && (job.IsResume || job.ReplayPossible) &&
+			(resumeLastPK != nil || len(resumeCompositeRanges) > 0) {
+			return nil, fmt.Errorf("ClickHouse cannot safely replay a partial tuple-keyset transfer for %s; restart the migration", job.Table.FullName())
+		}
 		// Strict tuple ranges additionally require a strategy that supplies
 		// tuple-safe worker queryers. Ineligible strategies or leading values fall
 		// through to the current single-reader tuple path without changing it.

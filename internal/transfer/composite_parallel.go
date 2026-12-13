@@ -344,7 +344,8 @@ func (p *compositeParallelProducer) readRange(ctx context.Context, queryer sourc
 			return rowsRead, false
 		}
 		scanStart := time.Now()
-		chunk, chunkBytes, err := scanRows(rows, p.numCols, p.valueConvs, p.convIdx)
+		rawKeys := make([]any, len(p.pkIdxs))
+		chunk, chunkBytes, err := scanRowsWithCursor(rows, p.numCols, p.valueConvs, p.convIdx, p.pkIdxs, rawKeys)
 		rows.Close()
 		scanTime := time.Since(scanStart)
 		if err != nil {
@@ -355,10 +356,10 @@ func (p *compositeParallelProducer) readRange(ctx context.Context, queryer sourc
 			return rowsRead, p.finishRange(ctx, out, rangeID, seq)
 		}
 		rowsRead += int64(len(chunk))
-		newTuple := make([]any, len(p.pkIdxs))
-		for i, idx := range p.pkIdxs {
-			newTuple[i] = normalizeTupleValue(chunk[len(chunk)-1][idx], p.srcDBType)
+		for i := range rawKeys {
+			rawKeys[i] = normalizeTupleValue(rawKeys[i], p.srcDBType)
 		}
+		newTuple := rawKeys
 		reserved, ok := env.acquireMem(ctx, chunkBytes)
 		if !ok {
 			if err := ctx.Err(); err != nil {
