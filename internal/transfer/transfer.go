@@ -46,6 +46,13 @@ func Execute(
 	prog.StartTable(job.Table.Name)
 	defer prog.EndTable(job.Table.Name)
 
+	mysqlBooleanKey := false
+	if srcPool.DBType() == "mysql" && tgtPool.DBType() == "postgres" && job.Table.SupportsKeysetPagination() {
+		if col := job.Table.GetPKColumn(); col != nil {
+			mysqlBooleanKey = driver.ValueConversionType("mysql", *col) == "tinyint(1)"
+		}
+	}
+
 	// Check for saved progress (chunk-level resume)
 	var resumeLastPK any
 	var resumeRowsDone int64
@@ -84,6 +91,14 @@ func Execute(
 			job.ReplayPossible = true
 		}
 
+		if mysqlBooleanKey {
+			resumeLastPK = mysqlBooleanCursor(resumeLastPK)
+			for i := range resumeRanges {
+				resumeRanges[i].lastPK = mysqlBooleanCursor(resumeRanges[i].lastPK)
+				resumeRanges[i].maxPK = mysqlBooleanCursor(resumeRanges[i].maxPK)
+			}
+		}
+
 		// Incremental upsert resume replays the whole changed-row window from
 		// the start instead of continuing from the positional cursor (#647). A
 		// row updated behind the saved PK would otherwise be skipped, and its
@@ -101,6 +116,13 @@ func Execute(
 			resumeCompositeRanges = nil
 			job.ReplayPossible = true
 		}
+	}
+
+	mysqlToClickHouse := srcPool.DBType() == "mysql" && tgtPool.DBType() == "clickhouse"
+	tupleKeyset := driver.TupleKeysetRoutable(&job.Table, srcPool.DBType())
+	if mysqlToClickHouse && tupleKeyset &&
+		(resumeLastPK != nil || len(resumeCompositeRanges) > 0 || decodeCompositeTuple(resumeCompositeRangeState) != nil) {
+		return nil, fmt.Errorf("ClickHouse cannot safely replay a partial tuple-keyset transfer for %s; restart the migration", job.Table.FullName())
 	}
 
 	// A strict-consistency transfer is one stable table view, not merely a
@@ -173,7 +195,7 @@ func Execute(
 				// orchestrator. Range cleanup is required only when a retry or
 				// cross-process resume may replay committed rows (#644).
 				if job.Table.SupportsKeysetPagination() && (job.ReplayPossible || job.IsResume) {
-					if err := cleanupPartitionDataGeneric(ctx, tgtPool, cfg.Target.Schema, &job); err != nil {
+					if err := cleanupPartitionDataGeneric(ctx, tgtPool, cfg.Target.Schema, &job, mysqlBooleanKey); err != nil {
 						return nil, fmt.Errorf("partition replay cleanup for %s: %w", job.Table.Name, err)
 					}
 				}
@@ -189,7 +211,7 @@ func Execute(
 					if rr.complete || rr.lastPK == nil {
 						continue
 					}
-					if err := cleanupPartialData(ctx, tgtPool, cfg.Target.Schema, job.Table.Name, job.Table.PrimaryKey[0], rr.lastPK, rr.maxPK); err != nil {
+					if err := cleanupPartialData(ctx, tgtPool, cfg.Target.Schema, job.Table.Name, job.Table.PrimaryKey[0], rr, mysqlBooleanKey); err != nil {
 						return nil, fmt.Errorf("resume cleanup for %s: %w", job.Table.Name, err)
 					}
 				}
@@ -198,7 +220,7 @@ func Execute(
 				if job.Partition != nil {
 					maxPK = job.Partition.MaxPK
 				}
-				if err := cleanupPartialData(ctx, tgtPool, cfg.Target.Schema, job.Table.Name, job.Table.PrimaryKey[0], resumeLastPK, maxPK); err != nil {
+				if err := cleanupPartialData(ctx, tgtPool, cfg.Target.Schema, job.Table.Name, job.Table.PrimaryKey[0], resumeRange{lastPK: resumeLastPK, maxPK: maxPK}, mysqlBooleanKey); err != nil {
 					return nil, fmt.Errorf("resume cleanup for %s: %w", job.Table.Name, err)
 				}
 			}
@@ -242,15 +264,15 @@ func Execute(
 	// tuple keyset instead of the slow ROW_NUMBER fallback (#616/#629) — but
 	// only on engines whose primary keys are unique (SupportsCompositeKeyset);
 	// on non-unique-key engines like ClickHouse a duplicate tuple split across
-	// a chunk boundary could be skipped, so those keep ROW_NUMBER. A
-	// ValueConverter on any PK column also forces ROW_NUMBER: the watermark is
-	// extracted after converters run, and a rewritten value may no longer
-	// match the source column (#629). The type-exact watermark tuple is
+	// a chunk boundary could be skipped, so those keep ROW_NUMBER.
+	// MySQL-to-ClickHouse converters only change the write payload. Its
+	// tuple cursor is captured from the source row before conversion.
+	// The type-exact watermark tuple is
 	// restored from the range_state column (the legacy last_pk column
 	// round-trips through float64 and would lose BIGINT precision).
 	srcDialect := driver.GetDialect(srcPool.DBType())
-	if driver.TupleKeysetRoutable(&job.Table, srcPool.DBType()) &&
-		!convertersTouchPK(srcDialect, cols, colTypes, tgtPool.DBType(), job.Table.PrimaryKey) {
+	if tupleKeyset &&
+		(mysqlToClickHouse || !convertersTouchPK(srcDialect, cols, colTypes, tgtPool.DBType(), job.Table.PrimaryKey)) {
 		// Strict tuple ranges additionally require a strategy that supplies
 		// tuple-safe worker queryers. Ineligible strategies or leading values fall
 		// through to the current single-reader tuple path without changing it.

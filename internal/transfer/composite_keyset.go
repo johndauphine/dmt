@@ -194,7 +194,8 @@ func (p *compositeKeysetProducer) produce(ctx context.Context, env pipelineEnv, 
 		}
 
 		scanStart := time.Now()
-		chunk, chunkBytes, err := scanRows(rows, p.numCols, p.valueConvs, p.convIdx)
+		rawKeys := make([]any, len(p.pkIdxs))
+		chunk, chunkBytes, err := scanRowsWithCursor(rows, p.numCols, p.valueConvs, p.convIdx, p.pkIdxs, rawKeys)
 		rows.Close()
 		scanTime := time.Since(scanStart)
 		if err != nil {
@@ -207,13 +208,11 @@ func (p *compositeKeysetProducer) produce(ctx context.Context, env pipelineEnv, 
 			return
 		}
 
-		// Extract the watermark tuple from the last row, normalizing each
-		// component to a JSON-round-trippable, bind-safe Go value (#629).
-		lastRow := chunk[len(chunk)-1]
-		newTuple := make([]any, len(p.pkIdxs))
-		for i, idx := range p.pkIdxs {
-			newTuple[i] = normalizeTupleValue(lastRow[idx], p.srcDBType)
+		// Bind the source representation at the next page and checkpoint.
+		for i := range rawKeys {
+			rawKeys[i] = normalizeTupleValue(rawKeys[i], p.srcDBType)
 		}
+		newTuple := rawKeys
 
 		reserved, ok := env.acquireMem(ctx, chunkBytes)
 		if !ok {

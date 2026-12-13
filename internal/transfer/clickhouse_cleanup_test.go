@@ -203,8 +203,8 @@ func TestKeysetCleanupCapabilities(t *testing.T) {
 				keysetRuntimeTargetPool: &keysetRuntimeTargetPool{updated: true},
 				dbType:                  tt.dbType,
 			}
-			partitionErr := cleanupPartitionDataGeneric(context.Background(), target, "public", job)
-			partialErr := cleanupPartialData(context.Background(), target, "public", "items", "id", int64(5), int64(10))
+			partitionErr := cleanupPartitionDataGeneric(context.Background(), target, "public", job, false)
+			partialErr := cleanupPartialData(context.Background(), target, "public", "items", "id", resumeRange{lastPK: int64(5), maxPK: int64(10)}, false)
 
 			target.mu.Lock()
 			queries := append([]string(nil), target.queries...)

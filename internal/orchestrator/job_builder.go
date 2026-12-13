@@ -309,11 +309,8 @@ func (b *JobBuilder) incrementalUpperFence(ctx context.Context, runID string, t 
 // (#616/#629): a composite PK or single-column non-integer PK of safe types
 // on a source engine whose primary keys are unique. It shares
 // driver.TupleKeysetRoutable with transfer.Execute so job partitioning and
-// pagination cannot diverge. (Execute additionally applies a runtime
-// converter-touches-PK gate that can only narrow further — a table the
-// builder left unpartitioned then runs as a single ROW_NUMBER job, which is
-// slower but correct; the reverse divergence, tuple pagination over
-// ROW_NUMBER partitions, is impossible.)
+// pagination stay aligned. Execute can still use ROW_NUMBER for source/target
+// pairs whose PK converter has not been enabled for tuple pagination.
 func (b *JobBuilder) usesTupleKeyset(t source.Table) bool {
 	if b.sourcePool == nil {
 		// Unit tests build a JobBuilder without a source pool; production
