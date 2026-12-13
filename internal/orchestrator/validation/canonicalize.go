@@ -39,6 +39,8 @@ const (
 	tagBytes   byte = 'X'
 	tagTime    byte = 'T'
 	tagDecimal byte = 'D'
+	// tagTimeOfDay marks a TIME value compared as nanoseconds since midnight.
+	tagTimeOfDay byte = 'O'
 )
 
 // WriteValue appends the canonical encoding of v to h.
@@ -86,6 +88,8 @@ func (CanonicalEncoder) WriteValue(h hash.Hash, v any) error {
 		writeTaggedFloat(h, x)
 	case sampleDecimal:
 		writeTagged(h, tagDecimal, []byte(x))
+	case sampleTimeOfDay:
+		writeTagged(h, tagTimeOfDay, strconv.AppendInt(nil, int64(x), 10))
 	case string:
 		if !utf8.ValidString(x) {
 			return fmt.Errorf("string value is not valid UTF-8 (len=%d): %q", len(x), truncateForError(x, 32))
