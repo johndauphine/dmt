@@ -1,5 +1,7 @@
 # Repository Guidelines
 
+For recent migration fixes, focused verification, and deferred issues, see the [migration correctness handoff](docs/MIGRATION_CORRECTNESS_HANDOFF.md).
+
 ## Project Structure & Module Organization
 - `cmd/dmt/` is the CLI entry point and builds the `dmt` binary.
 - `internal/` holds core packages (pipeline, driver, orchestrator, config, checkpoint, TUI). Keep new packages internal unless they must be public.

@@ -1,0 +1,48 @@
+# Migration correctness handoff
+
+Start new work on a branch from current `origin/main`. Prioritize correctness for server database migrations (SQL Server, PostgreSQL, MySQL, and ClickHouse). SQLite remains useful for fixtures and debugging. Use [AGENTS.md](../AGENTS.md) for repository conventions and the issue tracker for current scope.
+
+## Where to look
+
+- Config and setup start in [internal/config](../internal/config), [cmd/dmt](../cmd/dmt), and [internal/tui](../internal/tui). Check both CLI and TUI when changing config load or save behavior.
+- Use the [orchestrator flow map](ORCHESTRATOR_FLOW.md) to trace fresh runs, resume, and validation. [Sample row comparison](../internal/orchestrator/validation/sample_row.go) handles engine-specific value representations.
+- [Transfer routing](../internal/transfer/transfer.go) selects the pagination and replay path. [Generic driver strategies](../internal/driver/generic), [DDL planning](../internal/smtddl), and [drift detection](../internal/drift) determine what reaches the target. See [restartability](RESTARTABILITY.md) for checkpoint and recovery behavior.
+
+## Merged work and coverage
+
+| PR | Behavior and evidence |
+| --- | --- |
+| [#745](https://github.com/johndauphine/dmt/pull/745) | Strict config loading before writes, consistent fresh and resumed sample validation, and Windows CI/cache hardening. |
+| [#748](https://github.com/johndauphine/dmt/pull/748) | PostgreSQL-to-SQLite sampling accepts mapped boolean and numeric values. A disposable live migration passed, and a deliberate value change failed validation. The SQLite precision and TEXT cases below remain open. |
+| [#758](https://github.com/johndauphine/dmt/pull/758) | Fixed binary NULL/empty handling, boolean writes and sample lookups, ClickHouse string and decimal transfers, and MySQL decimal DDL and evolution. The committed live fixture checks six directions among PostgreSQL, MySQL, and ClickHouse, including deliberate mismatches and loss rejection before target changes. SQL Server is covered separately by the repository integration workflows. |
+| [#762](https://github.com/johndauphine/dmt/pull/762) | MySQL boolean checkpoints stay source-typed. Interrupted live runs resumed into PostgreSQL BOOLEAN and SMALLINT after expiring the disposable lease. Live MySQL-to-ClickHouse migrations verified one-row chunks for text, exact decimal, and composite keys. Automated tests cover PostgreSQL cleanup bounds and unsafe ClickHouse resume. |
+
+Eligible MySQL keys retain tuple pagination into ClickHouse, but partial tuple replay is rejected before target mutation because duplicate-safe replay is unavailable. Use a fresh migration with a disposable target when reproducing this case. Single-row chunks exercise cursor boundaries. They provide no throughput measurement.
+
+## Focused verification
+
+```sh
+go test -short ./internal/config ./internal/driver ./internal/driver/generic ./internal/orchestrator/... ./internal/transfer ./cmd/dmt
+go test -short ./internal/transfer -run '^TestExecuteMySQLClickHouse' -count=1
+```
+
+For live checks, use isolated local services or containers and fixtures you can discard. The [fixtures guide](FIXTURES.md) and [Makefile](../Makefile) describe the test services, including setup and teardown. With the repository's disposable PostgreSQL test service on loopback port 5432, run the cleanup test below. `PG_REQUIRED=1` makes an unreachable database fail the test.
+
+```sh
+PG_REQUIRED=1 go test ./internal/transfer -run '^TestExecuteMySQLBooleanResumeCleanupPostgres$' -count=1
+```
+
+With Bash, Go, and the `psql`, `mysql`, and `clickhouse-client` clients installed, point the [cross-engine fixture](../scripts/integration-test-sample-cross-engine.sh) at disposable PostgreSQL, MySQL, and ClickHouse services on loopback. The script header lists endpoint overrides and password environment variables. The fixture needs create/drop privileges on its generated databases. It uses temporary state and cleans up its databases on exit.
+
+```sh
+make build
+bash scripts/integration-test-sample-cross-engine.sh
+```
+
+The [hosted integration workflow](../.github/workflows/integration.yml) covers PostgreSQL cleanup, SQL Server-to-PostgreSQL, and SQLite-to-SQLite. Use native Windows for file sharing or read-only cleanup checks. To reproduce interruption manually, use a dedicated config, state directory, and disposable target. Wait for a durable checkpoint before stopping DMT, follow the [resume runbook](RUNBOOK.md), and query the target independently for exact values and duplicate or missing keys.
+
+## Deferred issues
+
+- [#749](https://github.com/johndauphine/dmt/issues/749) SQLite sampling can miss precision loss when large integers are stored as REAL.
+- [#750](https://github.com/johndauphine/dmt/issues/750) PostgreSQL NUMERIC values mapped to SQLite TEXT can fail sampling despite exact equality.
+- [#759](https://github.com/johndauphine/dmt/issues/759) Native Windows tests can fail cleaning up a read-only schema-evolution audit file.
