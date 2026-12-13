@@ -25,6 +25,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- PostgreSQL-to-SQLite sample validation compares NUMERIC values that SQLite
+  stores as TEXT (an existing table loaded by upsert) as exact text (#750).
+  Identical text such as `12.3400` now passes; `12.3500` or `617/50` fail.
+  INTEGER and REAL storage keep the exact numeric comparison.
 - PostgreSQL-to-SQLite sample validation compares integral REAL values by
   their exact integer value (#749). SQLite stores 9223372036854775808 and
   9223372036854776000 as the same REAL (2^63); sampling now accepts the exact
