@@ -18,6 +18,8 @@ func TestFromError(t *testing.T) {
 		{"json parse error", errors.New("json: unmarshal error"), ConfigError},
 		{"no such file", errors.New("open config.yaml: no such file or directory"), IOError},
 		{"connection refused", errors.New("dial tcp: connection refused"), ConnectionError},
+		{"dial timeout", errors.New("dial tcp 10.0.0.5:1433: i/o timeout"), ConnectionError},
+		{"sql dialect is not a dial error", errors.New(`DDL dialect "mssql" does not support source type "interval"`), TransferError},
 		{"login failed", errors.New("login failed for user"), ConnectionError},
 		{"transfer error", errors.New("bulk copy failed"), TransferError},
 		{"row count mismatch", errors.New("row count mismatch: expected 100, got 99"), ValidationError},

@@ -244,6 +244,24 @@ func (w *Writer) CreateTable(ctx context.Context, t *driver.Table, targetSchema 
 }
 
 func (w *Writer) CreateTableWithOptions(ctx context.Context, t *driver.Table, targetSchema string, opts driver.TableOptions) error {
+	createDDL, err := w.PlanCreateTableDDL(t, targetSchema, opts)
+	if err != nil {
+		return err
+	}
+	logging.DebugEvent("Generated SMT DDL", "table", t.FullName(), "ddl", createDDL)
+	if _, err := w.db.ExecContext(ctx, createDDL); err != nil {
+		return fmt.Errorf("creating table %s: %w\nDDL: %s", t.FullName(), err, createDDL)
+	}
+	return nil
+}
+
+// drop_recreate's preflight (#770) relies on every generic engine planning DDL;
+// without this the check would be skipped silently.
+var _ driver.CreateTablePlanner = (*Writer)(nil)
+
+// PlanCreateTableDDL renders the CREATE TABLE statement CreateTableWithOptions
+// would execute, without touching the database (driver.CreateTablePlanner).
+func (w *Writer) PlanCreateTableDDL(t *driver.Table, targetSchema string, opts driver.TableOptions) (string, error) {
 	if w.cat.Quoting.SchemaIgnored {
 		targetSchema = ""
 	}
@@ -257,13 +275,9 @@ func (w *Writer) CreateTableWithOptions(ctx context.Context, t *driver.Table, ta
 	}
 	createDDL, err := driver.PlanCreateTable(req)
 	if err != nil {
-		return fmt.Errorf("DDL generation failed for table %s: %w", t.FullName(), err)
+		return "", fmt.Errorf("DDL generation failed for table %s: %w", t.FullName(), err)
 	}
-	logging.DebugEvent("Generated SMT DDL", "table", t.FullName(), "ddl", createDDL)
-	if _, err := w.db.ExecContext(ctx, createDDL); err != nil {
-		return fmt.Errorf("creating table %s: %w\nDDL: %s", t.FullName(), err, createDDL)
-	}
-	return nil
+	return createDDL, nil
 }
 
 // targetHasIdentity reports whether the target engine has identity /

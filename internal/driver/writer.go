@@ -96,6 +96,14 @@ type ConstraintWriter interface {
 	CreateCheckConstraint(ctx context.Context, t *Table, chk *CheckConstraint, targetSchema string) error
 }
 
+// CreateTablePlanner is the optional capability of rendering a table's
+// CREATE TABLE statement without executing it (#770). drop_recreate renders
+// every table before dropping any, so a source type the target cannot
+// represent stops the run with the target unchanged.
+type CreateTablePlanner interface {
+	PlanCreateTableDDL(t *Table, targetSchema string, opts TableOptions) (string, error)
+}
+
 // TableOptions contains options for table creation.
 type TableOptions struct {
 	// Unlogged creates an unlogged table (PostgreSQL only, for performance).

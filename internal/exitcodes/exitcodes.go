@@ -65,6 +65,11 @@ type ExitCoder interface {
 	ExitCode() int
 }
 
+// dialErrorPrefixes match Go's network dial errors ("dial tcp 10.0.0.5:1433:
+// i/o timeout"). A bare "dial" also matched "dialect", so SQL dialect errors
+// were reported as recoverable connection failures (#770).
+var dialErrorPrefixes = []string{"dial tcp", "dial udp", "dial unix", "dial ip"}
+
 func FromError(err error) int {
 	if err == nil {
 		return Success
@@ -123,7 +128,7 @@ func FromError(err error) int {
 		"missing required",
 		"invalid value",
 		"parsing config",
-	}) && !containsAny(errStr, []string{"connection", "connect", "dial"}) {
+	}) && !containsAny(errStr, append([]string{"connection", "connect"}, dialErrorPrefixes...)) {
 		return ConfigError
 	}
 
@@ -131,7 +136,6 @@ func FromError(err error) int {
 	if containsAny(errStr, []string{
 		"connection",
 		"connect",
-		"dial",
 		"refused",
 		"timeout",
 		"unreachable",
@@ -141,7 +145,7 @@ func FromError(err error) int {
 		"ping",
 		"login failed",
 		"authentication",
-	}) {
+	}) || containsAny(errStr, dialErrorPrefixes) {
 		return ConnectionError
 	}
 

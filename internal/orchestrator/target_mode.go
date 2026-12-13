@@ -2,11 +2,13 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 
 	"github.com/johndauphine/dmt/v5/internal/driver"
+	"github.com/johndauphine/dmt/v5/internal/exitcodes"
 	"github.com/johndauphine/dmt/v5/internal/logging"
 	"github.com/johndauphine/dmt/v5/internal/pool"
 	"github.com/johndauphine/dmt/v5/internal/source"
@@ -75,6 +77,14 @@ func (s *dropRecreateStrategy) ShouldTruncateBeforeTransfer() bool {
 func (s *dropRecreateStrategy) PrepareTables(ctx context.Context, tables []source.Table) error {
 	logging.Debug("Creating target tables (drop and recreate)...")
 
+	// Phase 0: Render every CREATE TABLE before dropping anything, so a
+	// source type the target cannot represent leaves the target unchanged
+	// (#770). Execution errors (permissions, server limits) can still occur
+	// after the drops; those keep the post-drop message below.
+	if err := s.planAllTables(ctx, tables); err != nil {
+		return err
+	}
+
 	// Phase 1: Drop all tables in parallel (no FK dependencies since we're dropping)
 	logging.Debug("  Dropping %d tables in parallel...", len(tables))
 	var dropWg sync.WaitGroup
@@ -123,6 +133,30 @@ func (s *dropRecreateStrategy) PrepareTables(ctx context.Context, tables []sourc
 		return fmt.Errorf("drop_recreate prepare failed after dropping existing target tables; fix the DDL or permission problem and rerun drop_recreate to rebuild affected tables: %w", err)
 	}
 
+	return nil
+}
+
+// planAllTables renders each table's CREATE TABLE and reports every table that
+// cannot be rendered. Writers without the planning capability skip the check.
+func (s *dropRecreateStrategy) planAllTables(ctx context.Context, tables []source.Table) error {
+	planner, ok := s.targetPool.(driver.CreateTablePlanner)
+	if !ok {
+		logging.Debug("  Skipping CREATE TABLE preflight: target writer %T cannot render DDL without executing it", s.targetPool)
+		return nil
+	}
+	var errs []error
+	for _, t := range tables {
+		table := t
+		if _, err := planner.PlanCreateTableDDL(&table, s.targetSchema, pool.TableOptions{}); err != nil {
+			driver.DiagnoseSchemaError(ctx, table.Name, table.Schema, s.sourceType, s.targetType, "CREATE TABLE", err)
+			errs = append(errs, fmt.Errorf("creating table %s: %w", table.FullName(), err))
+		}
+	}
+	if len(errs) > 0 {
+		// Rerunning cannot help until the schema or table selection changes.
+		return exitcodes.NewExitError(fmt.Errorf("drop_recreate stopped before changing the target: %d of %d table(s) cannot be created on %s: %w",
+			len(errs), len(tables), s.targetType, errors.Join(errs...)), exitcodes.TransferError)
+	}
 	return nil
 }
 
