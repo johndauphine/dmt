@@ -25,6 +25,7 @@ Technical documentation, planning documents, and implementation notes for dmt.
 | [ORCHESTRATOR_FLOW.md](ORCHESTRATOR_FLOW.md) | Map of the fresh run, resume, transfer runner, and target-mode orchestration files |
 | [ARCHITECTURE_HARDENING_EPIC.md](ARCHITECTURE_HARDENING_EPIC.md) | Proposed epic to harden correctness, state, AI, and operational contracts after the 2026-05-19 architecture review |
 | [ARCHITECTURE_REVIEW_2026-05-19.md](ARCHITECTURE_REVIEW_2026-05-19.md) | Claude architecture review findings and prioritized leads |
+| [MIGRATION_CORRECTNESS_HANDOFF.md](MIGRATION_CORRECTNESS_HANDOFF.md) | Recent migration correctness fixes, focused tests, live fixtures, and deferred issues |
 | [AI_REFACTOR_HANDOFF.md](AI_REFACTOR_HANDOFF.md) | Execution handoff for AI-led architecture simplification and code reduction |
 | [UPSERT_PERF_PLAN.md](UPSERT_PERF_PLAN.md) | Upsert performance improvement plan |
 

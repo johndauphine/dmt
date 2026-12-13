@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+For recent migration fixes and how to verify them, see the [migration correctness handoff](docs/MIGRATION_CORRECTNESS_HANDOFF.md).
+
 ## Project Overview
 
 DMT is a high-performance CLI tool for database migrations between SQL Server, PostgreSQL, and MySQL. Written in Go, it achieves 222K-717K rows/sec throughput through bulk copy protocols, parallel I/O pipelines, deterministic smartconfig, and rule-based runtime tuning.
