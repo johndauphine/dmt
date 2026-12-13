@@ -145,6 +145,10 @@ func smtDDLRequest(req TableDDLRequest) smtddl.Request {
 			Scale:        column.Scale,
 			IsNullable:   column.IsNullable,
 			IsIdentity:   column.IsIdentity,
+			// Source fractional-seconds precision, so SMT keeps it and warns
+			// when the target clamps (#768). MySQL derives it from the full
+			// type below instead.
+			DatetimePrecision: column.DatetimePrecision,
 		}
 		if Canonicalize(req.SourceDBType) == typemap.DialectMySQL {
 			table.Columns[i] = smtddl.ProjectMySQLFullDataType(table.Columns[i])

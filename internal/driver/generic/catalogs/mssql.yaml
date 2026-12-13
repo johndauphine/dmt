@@ -158,7 +158,8 @@ introspection:
            CASE WHEN c.IS_NULLABLE = 'YES' THEN 1 ELSE 0 END,
            ISNULL(c.COLUMN_DEFAULT, ''),
            ISNULL(pk.ord, 0),
-           ISNULL(COLUMNPROPERTY(OBJECT_ID(c.TABLE_SCHEMA + '.' + c.TABLE_NAME), c.COLUMN_NAME, 'IsIdentity'), 0)
+           ISNULL(COLUMNPROPERTY(OBJECT_ID(c.TABLE_SCHEMA + '.' + c.TABLE_NAME), c.COLUMN_NAME, 'IsIdentity'), 0),
+           c.DATETIME_PRECISION
     FROM INFORMATION_SCHEMA.COLUMNS c
     LEFT JOIN (
       SELECT kcu.COLUMN_NAME, kcu.ORDINAL_POSITION AS ord
@@ -173,6 +174,9 @@ introspection:
     WHERE c.TABLE_SCHEMA = @p1 AND c.TABLE_NAME = @p2
     ORDER BY c.ORDINAL_POSITION
   identity_in_describe: true
+  # DATETIME_PRECISION lets SMT keep datetime2/time/datetimeoffset
+  # precision and warn when a target must clamp it (#768).
+  datetime_precision_in_describe: true
   # Single-query aggregated index form: include columns and the
   # clustered flag matter for target-side recreation. CHAR(1) joins —
   # SOH can't appear in an identifier. The key aggregate excludes

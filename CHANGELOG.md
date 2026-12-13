@@ -25,6 +25,16 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- SQL Server sources now report each temporal column's fractional-seconds
+  precision to DDL planning (#768). Targets keep it instead of using
+  defaults, and a target that must clamp it says so before the run:
+  `datetime2(7)`, `datetimeoffset(7)` and `time(7)` into PostgreSQL render
+  with precision 6 and log "fractional-seconds precision 7 clamped to target
+  max 6". Behavior changes in created tables: `datetime` → PostgreSQL
+  `timestamp(3)`, `smalldatetime` → `timestamp(0)`, SQL Server targets keep
+  the declared precision (`datetime` → `DATETIME2(3)`), and `time(7)` into
+  MySQL becomes `TIME(6)` instead of `TIME`, which dropped all fractional
+  seconds.
 - `drop_recreate` renders every table's CREATE TABLE before dropping anything
   (#770). A source type the target cannot represent (for example PostgreSQL
   `interval` into SQL Server) now stops the run with the target unchanged and
