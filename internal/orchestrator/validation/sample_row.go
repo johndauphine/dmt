@@ -495,6 +495,8 @@ func withSQLServerGUIDText(targetDriver string, next sampleNormalizer) sampleNor
 // than treating equal-looking values of unrelated types as equivalent.
 func sampleValueNormalizer(src, tgt string) sampleNormalizer {
 	switch {
+	case src == "mssql" && tgt == "postgres", src == "postgres" && tgt == "mssql":
+		return sqlServerPostgresTemporalNormalizer(src)
 	case src == "postgres" && tgt == "sqlite":
 		return func(column source.Column, value any, endpoint string, peer any) any {
 			return normalizePostgresSQLiteValue(column.DataType, value, endpoint == "sqlite", peer)
