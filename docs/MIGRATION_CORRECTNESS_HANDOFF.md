@@ -50,6 +50,10 @@ bash scripts/integration-test-sample-cross-engine.sh
 
 The [hosted integration workflow](../.github/workflows/integration.yml) covers PostgreSQL cleanup, SQL Server-to-PostgreSQL, and SQLite-to-SQLite. Use native Windows for file sharing or read-only cleanup checks. To reproduce interruption manually, use a dedicated config, state directory, and disposable target. Wait for a durable checkpoint before stopping DMT, follow the [resume runbook](RUNBOOK.md), and query the target independently for exact values and duplicate or missing keys.
 
+## Engine matrix epic
+
+Start with epic [#795](https://github.com/johndauphine/dmt/issues/795). The [engine matrix probe](MATRIX_PROBE.md) migrates one table per source type between every pair of server engines and checks every value independently of dmt's validation. Its first run is triaged in [MATRIX_PROBE_TRIAGE.md](MATRIX_PROBE_TRIAGE.md) into issues #780–#794, listed in the epic in suggested work order. Rerun the affected cells with `make matrix-probe-up` and `go run ./tools/matrixprobe -sources <src> -targets <dst> -tables <t_name>` to confirm a fix, and a full `make matrix-probe` before closing the epic.
+
 ## Deferred issues
 
 - [#778](https://github.com/johndauphine/dmt/issues/778) Schema evolution adds or retypes unconstrained PostgreSQL `numeric` columns on SQL Server or MySQL with the default `DECIMAL(38,18)` / `DECIMAL(65,30)` instead of sizing them from the data as #777 does at table creation, so values that don't fit still fail mid-transfer.
