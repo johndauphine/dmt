@@ -25,6 +25,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `drop_recreate` renders every table's CREATE TABLE before dropping anything
+  (#770). A source type the target cannot represent (for example PostgreSQL
+  `interval` into SQL Server) now stops the run with the target unchanged and
+  lists every affected table, instead of failing after existing target tables
+  were dropped. The run exits 3 (non-recoverable): the exit-code classifier
+  no longer reads "dialect" as a network dial error and advises a retry.
 - SQL Server targets accept UUIDs (#767). PostgreSQL `uuid` columns, and SQL
   Server-to-SQL Server `uniqueidentifier` columns, failed bulk copy with
   "invalid type for Guid column: string". UUID text is now sent as SQL

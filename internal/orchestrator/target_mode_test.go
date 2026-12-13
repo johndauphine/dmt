@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/johndauphine/dmt/v5/internal/driver"
+	"github.com/johndauphine/dmt/v5/internal/exitcodes"
 	"github.com/johndauphine/dmt/v5/internal/source"
 )
 
@@ -380,5 +381,74 @@ func TestDropRecreateFinalizeSkipsSequencesWithoutCapability(t *testing.T) {
 	}
 	if got := base.createdForeignKeys(); !reflect.DeepEqual(got, []string{"orders.fk_customer"}) {
 		t.Fatalf("FKs = %v, want [orders.fk_customer] (other phases must proceed)", got)
+	}
+}
+
+// planningTestPool adds the CREATE TABLE planning capability to the
+// recording test pool, failing to render the tables named in planErrs.
+type planningTestPool struct {
+	*targetModeTestPool
+	planErrs map[string]error
+}
+
+func (p *planningTestPool) PlanCreateTableDDL(t *driver.Table, _ string, _ driver.TableOptions) (string, error) {
+	if err := p.planErrs[t.Name]; err != nil {
+		return "", err
+	}
+	return "CREATE TABLE " + t.Name, nil
+}
+
+// TestDropRecreatePrepareTablesRendersDDLBeforeDropping pins #770: a table
+// whose CREATE TABLE cannot be rendered stops drop_recreate before any table
+// is dropped, and the error names every such table.
+func TestDropRecreatePrepareTablesRendersDDLBeforeDropping(t *testing.T) {
+	recorder := &targetModeTestPool{}
+	pool := &planningTestPool{targetModeTestPool: recorder, planErrs: map[string]error{
+		"intervals": errors.New(`DDL dialect "mssql" does not support source type "interval"`),
+		"ranges":    errors.New(`DDL dialect "mssql" does not support source type "int4range"`),
+	}}
+	strategy := &dropRecreateStrategy{targetPool: pool, targetSchema: "dbo", sourceType: "postgres", targetType: "mssql"}
+
+	err := strategy.PrepareTables(context.Background(), []source.Table{
+		{Schema: "public", Name: "orders"},
+		{Schema: "public", Name: "intervals"},
+		{Schema: "public", Name: "ranges"},
+	})
+	if err == nil {
+		t.Fatal("PrepareTables() error = nil, want DDL planning failure")
+	}
+	for _, want := range []string{
+		"stopped before changing the target",
+		"2 of 3 table(s) cannot be created on mssql",
+		"creating table public.intervals",
+		`source type "interval"`,
+		"creating table public.ranges",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("PrepareTables() error = %q, want substring %q", err.Error(), want)
+		}
+	}
+	if code := exitcodes.FromError(err); code != exitcodes.TransferError {
+		t.Fatalf("exit code = %d, want non-recoverable TransferError", code)
+	}
+	if strings.Contains(err.Error(), "after dropping") {
+		t.Fatalf("PrepareTables() error = %q claims tables were dropped", err.Error())
+	}
+	if got := recorder.droppedTables(); len(got) != 0 {
+		t.Fatalf("dropped tables = %v, want none", got)
+	}
+	if got := recorder.createdTables(); len(got) != 0 {
+		t.Fatalf("created tables = %v, want none", got)
+	}
+}
+
+func TestDropRecreatePrepareTablesProceedsWhenAllDDLRenders(t *testing.T) {
+	recorder := &targetModeTestPool{}
+	strategy := &dropRecreateStrategy{targetPool: &planningTestPool{targetModeTestPool: recorder}, targetSchema: "public"}
+	if err := strategy.PrepareTables(context.Background(), []source.Table{{Name: "orders"}}); err != nil {
+		t.Fatalf("PrepareTables() error: %v", err)
+	}
+	if !reflect.DeepEqual(recorder.droppedTables(), []string{"orders"}) || !reflect.DeepEqual(recorder.createdTables(), []string{"orders"}) {
+		t.Fatalf("dropped %v, created %v; want orders for both", recorder.droppedTables(), recorder.createdTables())
 	}
 }
