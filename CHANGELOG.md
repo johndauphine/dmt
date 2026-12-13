@@ -25,6 +25,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- PostgreSQL-to-SQLite sample validation compares integral REAL values by
+  their exact integer value (#749). SQLite stores 9223372036854775808 and
+  9223372036854776000 as the same REAL (2^63); sampling now accepts the exact
+  source and reports the 192-unit loss instead of the reverse.
 - MySQL boolean primary keys keep numeric checkpoints and resume into
   PostgreSQL BOOLEAN or integer targets, including inclusive replay bounds
   (#761). MySQL text and decimal keys retain tuple pagination when writing
