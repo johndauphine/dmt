@@ -2,6 +2,17 @@
 
 The first full run of `tools/matrixprobe` (#779, 2026-12-12) covered 16 directions and 472 type migrations: 317 passed and 155 did not. This page groups those 155 by root cause, one issue per group, under epic #795. Directions are written source → target. `ms` is SQL Server, `pg` PostgreSQL, `my` MySQL and `ch` ClickHouse.
 
+## Baseline
+
+Results of the first run, at commit `48d6abb7`: passes out of types for each direction, with the other outcomes. Compare a later full run against this table; any cell that loses passes is a regression.
+
+| source \ target | mssql | postgres | mysql | clickhouse |
+| --- | --- | --- | --- | --- |
+| **mssql** | 31/33<br>2 silent loss | 28/33<br>5 silent loss | 17/33<br>5 transfer failed, 4 caught mismatch, 7 false failure | 14/33<br>7 transfer failed, 12 caught mismatch |
+| **postgres** | 21/26<br>2 transfer failed, 3 refused | 21/26<br>1 transfer failed, 1 false failure, 3 refused | 13/26<br>4 transfer failed, 2 caught mismatch, 4 false failure, 3 refused | 14/26<br>8 caught mismatch, 4 refused |
+| **mysql** | 20/32<br>1 silent loss, 4 transfer failed, 2 caught mismatch, 4 false failure, 1 refused | 23/32<br>2 transfer failed, 1 caught mismatch, 5 false failure, 1 refused | 28/32<br>3 transfer failed, 1 refused | 22/32<br>1 transfer failed, 7 caught mismatch, 2 refused |
+| **clickhouse** | 10/27<br>7 transfer failed, 10 refused | 22/27<br>2 transfer failed, 2 caught mismatch, 1 false failure | 18/27<br>1 false failure, 8 refused | 15/27<br>2 caught mismatch, 10 refused |
+
 Severity, from worst:
 
 - **P0, wrong data reported as correct:** sample validation passes, or nothing checks.

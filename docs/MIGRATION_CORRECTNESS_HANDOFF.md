@@ -1,6 +1,6 @@
 # Migration correctness handoff
 
-Start new work on a branch from current `origin/main`. Prioritize correctness for server database migrations (SQL Server, PostgreSQL, MySQL, and ClickHouse). SQLite remains useful for fixtures and debugging. Use [AGENTS.md](../AGENTS.md) for repository conventions and the issue tracker for current scope.
+Start new work on a branch from current `origin/main`. Prioritize correctness for server database migrations (SQL Server, PostgreSQL, MySQL, and ClickHouse). SQLite remains useful for fixtures and debugging. Use [AGENTS.md](../AGENTS.md) for repository conventions and the issue tracker for current scope. Current focus: the engine matrix epic [#795](https://github.com/johndauphine/dmt/issues/795); see [Engine matrix epic](#engine-matrix-epic).
 
 ## Where to look
 
@@ -52,7 +52,36 @@ The [hosted integration workflow](../.github/workflows/integration.yml) covers P
 
 ## Engine matrix epic
 
-Start with epic [#795](https://github.com/johndauphine/dmt/issues/795). The [engine matrix probe](MATRIX_PROBE.md) migrates one table per source type between every pair of server engines and checks every value independently of dmt's validation. Its first run is triaged in [MATRIX_PROBE_TRIAGE.md](MATRIX_PROBE_TRIAGE.md) into issues #780–#794, listed in the epic in suggested work order. Rerun the affected cells with `make matrix-probe-up` and `go run ./tools/matrixprobe -sources <src> -targets <dst> -tables <t_name>` to confirm a fix, and a full `make matrix-probe` before closing the epic.
+Start with epic [#795](https://github.com/johndauphine/dmt/issues/795). The [engine matrix probe](MATRIX_PROBE.md) migrates one table per source type between every pair of server engines and checks every value independently of dmt's validation. Its first run is triaged in [MATRIX_PROBE_TRIAGE.md](MATRIX_PROBE_TRIAGE.md) into issues #780–#794, listed in the epic in suggested work order. Each issue names the source types it covers; the probe table names are in [tools/matrixprobe/catalogs](../tools/matrixprobe/catalogs).
+
+### Working an issue
+
+1. Branch from current `origin/main` (`fix/<topic>-<issue>`). Start the probe servers with `make matrix-probe-up`; they listen on loopback ports 14331, 54321, 33061 and 19001 and use the documented disposable password.
+2. Reproduce first: `make build`, then `go run ./tools/matrixprobe -sources <src> -targets <dst> -tables <t_name> -keep -out /tmp/mp`. `-keep` leaves the `matrixprobe_*` databases for inspection; `runs/` holds each dmt config and log.
+3. Fix at the layer that owns the value (see the code map below) and add a unit or integration test there. The probe is evidence, not the regression test.
+4. Rebuild dmt and rerun the same cells. Then rerun every direction that shares the touched engine (`-sources` or `-targets` alone), since writers and converters serve every source. A cell that passed in the baseline must not regress.
+5. Add a CHANGELOG entry under Unreleased, run `go test -short ./...` and `make lint`, review the branch diff with `/code-review` (the Codex CLI does not work here), and open a PR whose body says `Closes #<issue>` and lists the probe cells before and after.
+6. Merge only when the maintainer approves. Afterwards, tick the issue in epic #795 and add a row to "Merged work and coverage" above. Docs-only updates go straight to main.
+
+Several issues need a policy choice when a value can't be kept exactly. Precedents: warn before transfer and compare at the target's precision (#768); profile the data and size the column to fit, refusing before any change when nothing fits (#771/#777); stop before dropping anything when the target can't represent a type (#773). Never silently change values. When an issue's policy isn't settled by a precedent (for example #785 `timetz`, #786 out-of-range `TIME`, #793 CHAR padding), ask the maintainer before implementing.
+
+### Code map
+
+| Concern | Where | Issues |
+| --- | --- | --- |
+| Per-source value conversion before writing (`ValueConverters`, `mysqlBytesAsString`) | [internal/driver/generic/dialect.go](../internal/driver/generic/dialect.go) | #780, #783, #784, #791, #792 |
+| SQL Server bulk copy and GUID bytes | [bulk_mssql.go](../internal/driver/generic/bulk_mssql.go), [bulk_mssql_guid.go](../internal/driver/generic/bulk_mssql_guid.go) | #780, #784, #785, #786 |
+| MySQL `LOAD DATA LOCAL INFILE` | [bulk_mysql_infile.go](../internal/driver/generic/bulk_mysql_infile.go) | #782, #785, #792 |
+| PostgreSQL COPY | [bulk_pg.go](../internal/driver/generic/bulk_pg.go) | #785, #786, #791, #792 |
+| Batched INSERT (ClickHouse and others) | [bulk.go](../internal/driver/generic/bulk.go); per-engine choice under `bulk:` in each [catalog](../internal/driver/generic/catalogs) | #783, #788 |
+| Per-engine type facts and limits | [internal/driver/generic/catalogs](../internal/driver/generic/catalogs) | #781, #787, #788 |
+| Decimal profiling before CREATE TABLE | [reader_decimal_profile.go](../internal/driver/generic/reader_decimal_profile.go), [decimal_fit.go](../internal/orchestrator/decimal_fit.go) | #787, #792 |
+| DDL rendering and type mapping (calls SMT) | [internal/smtddl](../internal/smtddl); the SMT module itself is `github.com/johndauphine/smt` (pinned in `go.mod`; checkout at `../smt`) | #781, #788, #789, #790 |
+| Sample validation | [sample_row.go](../internal/orchestrator/validation/sample_row.go), [canonicalize.go](../internal/orchestrator/validation/canonicalize.go), [sample_row_mssql_postgres.go](../internal/orchestrator/validation/sample_row_mssql_postgres.go) | #780, #793, #794 |
+
+Refusals that need new SMT mappings (#789, #790) are fixed in the SMT repository, released, and then pinned here; group them so one SMT release covers both.
+
+Before closing the epic, run the full matrix with `make matrix-probe` and compare it with the baseline in [MATRIX_PROBE_TRIAGE.md](MATRIX_PROBE_TRIAGE.md). Stop the servers with `make matrix-probe-down`.
 
 ## Deferred issues
 

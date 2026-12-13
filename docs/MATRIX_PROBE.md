@@ -46,6 +46,15 @@ For each source engine the probe builds a database from that engine's catalog in
 
 The probe and dmt use the same Go drivers, so a driver that changes a value on read, such as go-mssqldb reading `datetime` to the millisecond, changes it on both sides and the probe can't see it.
 
+## Limits
+
+- The probe runs the dmt binary named by `-dmt` (default `./dmt`). Run `make build` after every change to dmt, or the probe checks the old binary. `make matrix-probe` builds first.
+- Run it from the repository root: `-catalogs` and `-dmt` default to relative paths.
+- Kind `other` compares driver text, so a type whose drivers return different shapes for the same value can show a mismatch that isn't one. ClickHouse `Array(Int32)` → PostgreSQL `integer[]` is the known case (`[1 2 3]` against `{1,2,3}`); check the target directly before filing.
+- dmt's sample validation logs only row digests, such as `PK [2] row digests differ`. Find the row's values in the catalog, or read both databases with `-keep`, to see what differs.
+- When dmt fails a table partway, the rows already loaded may or may not remain, so the diff shown for a `transfer failed` result can vary between runs. The outcome itself is stable.
+- Five or so rows per type find mapping and value-handling bugs. They don't exercise chunk boundaries, parallel readers, resume or upsert.
+
 ## Outcomes
 
 From most to least severe:
@@ -78,7 +87,7 @@ Add an entry to the source engine's catalog:
 ```
 
 - `name` must match `t_[a-z0-9_]+`, so it reads the same on every engine.
-- `type` is the source column type. On ClickHouse, give the full type and wrap it in `Nullable()` to allow a NULL row.
+- `type` is the source column type. On ClickHouse, give the full type. Use the plain type without a NULL row; `Nullable()` is covered by the `t_nullable_*` tables alone, so a problem with the wrapper can't hide how the inner type migrates.
 - `values` are SQL literals, one row each, with ids starting at 1. Include `NULL` where the type allows it.
 - `setup` statements at the top of a catalog run first, for types that need them, such as a PostgreSQL enum.
 
