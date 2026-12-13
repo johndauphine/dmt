@@ -89,19 +89,22 @@ func TestSQLiteRealIntegralSampling(t *testing.T) {
 // pass; a changed value or the rational spelling of the source must fail.
 func TestSQLiteTextNumericSampling(t *testing.T) {
 	for _, tc := range []struct {
-		name, columnType, stored string
+		name, columnType, source string
+		stored                   any
 		match                    bool
 	}{
-		{"identical text", "TEXT", "12.3400", true},
-		{"changed text", "TEXT", "12.3500", false},
-		{"rational spelling", "TEXT", "617/50", false},
-		{"different scale", "TEXT", "12.34", false},
-		{"integer storage", "INTEGER", "12", false},
-		{"numeric storage", "NUMERIC", "12.3400", true},
-		{"real storage", "REAL", "12.3400", true},
+		{"identical text", "TEXT", "12.3400", "12.3400", true},
+		{"changed text", "TEXT", "12.3400", "12.3500", false},
+		{"rational spelling", "TEXT", "12.3400", "617/50", false},
+		{"different scale", "TEXT", "12.3400", "12.34", false},
+		{"integer storage", "INTEGER", "12.0000", "12", true},
+		{"changed integer storage", "INTEGER", "12.0000", "13", false},
+		{"numeric storage", "NUMERIC", "12.3400", "12.3400", true},
+		{"real storage", "REAL", "12.3400", "12.3400", true},
+		{"blob storage", "BLOB", "12.3400", []byte("12.3400"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := sqliteDecimalDigestsMatch(t, tc.columnType, tc.stored, "12.3400"); got != tc.match {
+			if got := sqliteDecimalDigestsMatch(t, tc.columnType, tc.stored, tc.source); got != tc.match {
 				t.Fatalf("digests match = %v, want %v", got, tc.match)
 			}
 		})

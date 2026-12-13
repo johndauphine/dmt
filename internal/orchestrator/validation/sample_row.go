@@ -555,6 +555,10 @@ func normalizePostgresSQLiteValue(dataType string, value any, sqlite bool, peer 
 		case string:
 			decimal = v
 		case []byte:
+			if sqlite {
+				// A BLOB is not a decimal, whatever its bytes spell.
+				return value
+			}
 			decimal = string(v)
 		case int64:
 			decimal = strconv.FormatInt(v, 10)
@@ -568,8 +572,7 @@ func normalizePostgresSQLiteValue(dataType string, value any, sqlite bool, peer 
 		if !sqlite {
 			textSide = peer
 		}
-		switch textSide.(type) {
-		case string, []byte:
+		if _, ok := textSide.(string); ok {
 			return decimal
 		}
 		if exact, ok := new(big.Rat).SetString(decimal); ok {
