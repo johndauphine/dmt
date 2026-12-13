@@ -25,6 +25,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- SQL Server ↔ PostgreSQL sample validation compares `time` values by time of
+  day (#769); identical values no longer fail. SQL Server temporal values
+  migrated to PostgreSQL compare at microseconds, the precision PostgreSQL
+  stores (#768), so `datetime2(7)`, `datetimeoffset(7)` and `time(7)` data
+  validates while any changed microsecond still fails.
 - `drop_recreate` renders every table's CREATE TABLE before dropping anything
   (#770). A source type the target cannot represent (for example PostgreSQL
   `interval` into SQL Server) now stops the run with the target unchanged and
