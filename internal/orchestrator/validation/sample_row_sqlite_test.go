@@ -3,7 +3,6 @@ package validation
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"testing"
 
@@ -41,20 +40,24 @@ func sqliteDecimalDigestsMatch(t *testing.T, columnType string, stored any, pgTe
 
 	table := postgresSQLiteDecimalTable
 	normalize := sampleValueNormalizer("postgres", "sqlite")
-	tgt, found, err := fetchRowDigest(context.Background(), Endpoint{DB: db, Driver: "sqlite"},
-		table, allColumnNames(table), pkColumnNames(table), []any{int64(1)}, normalize)
+	cols := allColumnNames(table)
+	tgtVals, found, err := fetchRowValues(context.Background(), Endpoint{DB: db, Driver: "sqlite"},
+		table, cols, pkColumnNames(table), []any{int64(1)})
 	if err != nil || !found {
 		t.Fatalf("target fetch: found=%v err=%v", found, err)
 	}
 
-	// pgx scans NUMERIC as decimal text; hash the source row the same way.
-	h := sha256.New()
-	for i, value := range []any{int64(1), pgText} {
-		if err := (CanonicalEncoder{}).WriteValue(h, normalize(table.Columns[i], value, "postgres")); err != nil {
-			t.Fatal(err)
-		}
+	// pgx scans NUMERIC as decimal text.
+	srcVals := []any{int64(1), pgText}
+	src, err := rowDigest(table, cols, srcVals, tgtVals, "postgres", normalize)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return bytes.Equal(h.Sum(nil), tgt)
+	tgt, err := rowDigest(table, cols, tgtVals, srcVals, "sqlite", normalize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.Equal(src, tgt)
 }
 
 // TestSQLiteRealIntegralSampling pins #749: SQLite stores both
@@ -75,6 +78,30 @@ func TestSQLiteRealIntegralSampling(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := sqliteDecimalDigestsMatch(t, "REAL", tc.stored, tc.source); got != tc.match {
+				t.Fatalf("digests match = %v, want %v", got, tc.match)
+			}
+		})
+	}
+}
+
+// TestSQLiteTextNumericSampling pins #750: an upsert can copy PostgreSQL
+// NUMERIC(20,4) text into an existing SQLite TEXT column. Identical text must
+// pass; a changed value or the rational spelling of the source must fail.
+func TestSQLiteTextNumericSampling(t *testing.T) {
+	for _, tc := range []struct {
+		name, columnType, stored string
+		match                    bool
+	}{
+		{"identical text", "TEXT", "12.3400", true},
+		{"changed text", "TEXT", "12.3500", false},
+		{"rational spelling", "TEXT", "617/50", false},
+		{"different scale", "TEXT", "12.34", false},
+		{"integer storage", "INTEGER", "12", false},
+		{"numeric storage", "NUMERIC", "12.3400", true},
+		{"real storage", "REAL", "12.3400", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sqliteDecimalDigestsMatch(t, tc.columnType, tc.stored, "12.3400"); got != tc.match {
 				t.Fatalf("digests match = %v, want %v", got, tc.match)
 			}
 		})
